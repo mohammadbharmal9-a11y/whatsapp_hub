@@ -151,6 +151,17 @@ _Last updated: 2026-12-19_
       team-file downloads with participant checks are a future hardening.
       Also fixed in passing: JS upload CSRF token source (see error log).
 
+- [x] 2026-12-19 — **Group creation fixed + WhatsApp broadcast groups**:
+      team group dialog was wired via `document.querySelector` with a timeout
+      and opened a second dialog over the still-open first (invisible) — now
+      wired scoped to its own dialog body and hides it first; group dialog
+      validates name/participants with a warning instead of silently failing.
+      WhatsApp: Meta Cloud API has **no group chats**, so v1.2 adds **broadcast
+      groups** (`WA Hub Broadcast` + Member DocTypes): pick contacts → one
+      send fans out to each member’s individual WhatsApp chat; per-member
+      Sent/Failed/Skipped (24h-expired or assigned-to-other) recorded with
+      errors; replies stay in individual chats. **Tests 12/12 pass.**
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -193,4 +204,5 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | ERPNext setup wizard: `AttributeError: 'NoneType' object has no attribute 'replace'` at `stage_fixtures` (`country.replace`) while setting up company on local site | Browser submit had no `country` (region step values missing); first attempt marked frappe stage complete with System Settings.country empty, so retries skip the frappe stage and `set_missing_values()` overwrites ERPNext task args with empty country | Pre-seed System Settings (India/INR/Asia/Kolkata), reset Installed Application setup flags, re-run `setup_complete` with full args via bench-env python from site dir; company X created, setup complete | dev-setup/fix-setup-wizard.py |
 | 2026-12-19 | Design gap (user review): every WhatsApp Hub user could read every WhatsApp conversation; contact search/link only knew Customer; team rooms readable via generic Desk DocType APIs by non-participants | v1 visibility was per-user presentation state only, with no conversation-level privacy | Pool→assigned-only visibility for WhatsApp chats (global assignment, assignee-state sync, enforced in list/open/send/read/state/typing); multi-doctype contact search/labels (Customer/Supplier/Lead/Employee/Contact); DocType permission_query_conditions + has_permission for rooms/messages/states. Verified by 3 new tests + HTTP seed/verify script | whatsapp_hub/api/chat.py, hooks.py, tests/test_chat_backend.py, dev-setup/seed-demo.py, verify-demo.ps1 |
 | 2026-12-19 | File upload from browser/curl failed `CSRFTokenError: Invalid Request` (HTTP 400) | JS used `window.csrf_token`, which only exists on website/generator pages; Desk exposes `frappe.csrf_token` in page HTML (no csrf cookie in v16) | JS now reads `(frappe.csrf_token || window.csrf_token)`; verify script extracts token from Desk HTML; upload then 200 and file flow verified end-to-end | whatsapp_hub/public/js/whatsapp_hub.js, dev-setup/verify-five-users.ps1 |
+| 2026-12-19 | Team “Create group chat” appeared to do nothing (user report) | Group button wired with `document.querySelector`+`setTimeout` (hidden dialogs persist in DOM, first match wins) and opened a second dialog over the still-open first — stacked/invisible | Wire scoped via `dialog.$body.find(...)` like other dialogs, hide first dialog before opening the group dialog; same pattern for new broadcast button; add name/participant validation. Backend group creation was always fine (seeded Demo Team group) | whatsapp_hub/public/js/whatsapp_hub.js |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

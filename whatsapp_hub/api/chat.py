@@ -599,6 +599,141 @@ def get_templates():
 
 
 # ---------------------------------------------------------------------------
+# WhatsApp broadcast groups
+# Meta's Cloud API has no group chats (1:1 only), so a "broadcast group" is a
+# Hub-side list: one send fans out to each member's individual WhatsApp chat.
+# Replies therefore arrive in the individual chats, not in a shared thread.
+# ---------------------------------------------------------------------------
+
+@frappe.whitelist()
+def create_whatsapp_broadcast(name, message, members):
+	ensure_hub_access()
+	if isinstance(members, str):
+		members = json.loads(members or "[]")
+	name = (name or "").strip()
+	message = (message or "").strip()
+	if not name:
+		frappe.throw(_("Broadcast name is required."))
+	if not message:
+		frappe.throw(_("Broadcast message is required."))
+	if not members:
+		frappe.throw(_("Select at least one contact for the broadcast."))
+
+	member_rows = []
+	seen_phones = set()
+	for member in members:
+		phone = normalize_phone(member.get("phone"))
+		if not phone or phone in seen_phones:
+			continue
+		seen_phones.add(phone)
+		member_rows.append(
+			{
+				"phone": phone,
+				"contact_name": member.get("contact_name") or member.get("label") or "",
+				"linked_doctype": member.get("linked_doctype") or None,
+				"linked_name": member.get("linked_name") or None,
+				"status": "Pending",
+			}
+		)
+	if not member_rows:
+		frappe.throw(_("Select at least one contact with a phone number."))
+
+	broadcast = frappe.get_doc(
+		{
+			"doctype": "WA Hub Broadcast",
+			"broadcast_name": name,
+			"message": message,
+			"status": "Sending",
+			"total_count": len(member_rows),
+			"members": member_rows,
+		}
+	)
+	broadcast.insert(ignore_permissions=True)
+
+	sent = failed = skipped = 0
+	for member in broadcast.members:
+		phone = member.phone
+		try:
+			_ensure_whatsapp_access(phone)
+		except Exception as exc:
+			member.status = "Failed"
+			member.error = strip_tags(str(exc))[:300]
+			failed += 1
+			broadcast.save(ignore_permissions=True)
+			continue
+
+		if not _window_info(phone)["in_window"]:
+			member.status = "Skipped"
+			member.error = _("Customer has not messaged in the last 24 hours (template needed).")
+			skipped += 1
+			broadcast.save(ignore_permissions=True)
+			continue
+
+		try:
+			doc = _insert_whatsapp_message(
+				{
+					"type": "Outgoing",
+					"to": phone,
+					"message": message,
+					"message_type": "Manual",
+					"content_type": "text",
+				}
+			)
+			member.status = "Sent"
+			member.whatsapp_message = doc.name
+			sent += 1
+		except Exception as exc:
+			member.status = "Failed"
+			member.error = strip_tags(str(exc))[:300]
+			failed += 1
+		broadcast.save(ignore_permissions=True)
+
+	broadcast.sent_count = sent
+	broadcast.failed_count = failed
+	broadcast.skipped_count = skipped
+	broadcast.status = "Failed" if sent == 0 else "Sent" if failed + skipped == 0 else "Partially Failed"
+	broadcast.save(ignore_permissions=True)
+
+	return {
+		"name": broadcast.name,
+		"broadcast_name": broadcast.broadcast_name,
+		"status": broadcast.status,
+		"total_count": broadcast.total_count,
+		"sent_count": sent,
+		"failed_count": failed,
+		"skipped_count": skipped,
+		"members": [
+			{
+				"phone": row.phone,
+				"contact_name": row.contact_name,
+				"status": row.status,
+				"error": row.error or "",
+				"whatsapp_message": row.whatsapp_message or "",
+			}
+			for row in broadcast.members
+		],
+	}
+
+
+@frappe.whitelist()
+def get_whatsapp_broadcasts(limit=20):
+	ensure_hub_access()
+	rows = frappe.get_all(
+		"WA Hub Broadcast",
+		fields=[
+			"name", "broadcast_name", "message", "status", "total_count",
+			"sent_count", "failed_count", "skipped_count", "creation",
+		],
+		order_by="creation desc",
+		limit=max(1, min(int(limit or 20), 100)),
+	)
+	for row in rows:
+		row.message = strip_tags(row.message)[:120]
+		row.creation = _ts(row.creation)
+	return rows
+
+
+# ---------------------------------------------------------------------------
 # Team (internal) chats
 # ---------------------------------------------------------------------------
 

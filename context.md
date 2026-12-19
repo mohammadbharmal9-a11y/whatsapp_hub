@@ -104,6 +104,15 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     it is compatible with the VPS's ERPNext 16 database as-is. It adds only
     its own DocType tables; still take a site backup before installing.
 
+12. **Groups (added 2026-12-19)**: Team tab supports real group chats
+    (participants-only, incl. founder-only groups). WhatsApp groups are
+    **not possible** through Meta’s Cloud API (1:1 conversations only, no
+    group create/read/send), so WhatsApp Hub provides **broadcast groups**
+    instead (`WA Hub Broadcast`): one send fans out to each member’s
+    individual WhatsApp chat, with per-member Sent/Failed/Skipped
+    (24h-expired or assigned-to-other) recorded; replies stay in the
+    individual chats.
+
 ## Hard constraints
 
 - Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:

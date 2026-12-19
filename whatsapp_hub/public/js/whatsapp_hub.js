@@ -833,7 +833,7 @@
 
 		openNewChatDialog() {
 			if (this.mode === "team") {
-				this.searchDialog({
+				const dialog = this.searchDialog({
 					title: __("New team chat"),
 					placeholder: __("Search users…"),
 					mode: "team",
@@ -846,19 +846,19 @@
 						}
 					},
 				});
-				// wire the group button after dialog render (dialog is last .modal): use event delegation once
-				setTimeout(() => {
-					const button = document.querySelector(".wah-new-group");
-					if (button && !button.dataset.wired) {
-						button.dataset.wired = "1";
-						button.addEventListener("click", () => this.openGroupDialog());
-					}
-				}, 50);
+				// Wire inside THIS dialog (never document.querySelector: hidden
+				// dialogs stay in the DOM) and close it before opening the
+				// group dialog, otherwise the dialogs stack invisibly.
+				dialog.$body.find(".wah-new-group").on("click", () => {
+					dialog.hide();
+					this.openGroupDialog();
+				});
 			} else {
-				this.searchDialog({
+				const dialog = this.searchDialog({
 					title: __("New WhatsApp chat"),
 					placeholder: __("Search customers, suppliers, employees, leads, contacts…"),
 					mode: "whatsapp",
+					footerHtml: `<hr /><button class="btn btn-primary wah-new-broadcast">${esc(__("New broadcast group"))}</button>`,
 					onPick: async (row) => {
 						if (row.linked_doctype) {
 							await apiCall("set_chat_state", {
@@ -871,6 +871,10 @@
 						await this.loadChats();
 						this.openChat(row.phone);
 					},
+				});
+				dialog.$body.find(".wah-new-broadcast").on("click", () => {
+					dialog.hide();
+					this.openBroadcastDialog();
 				});
 			}
 		}
@@ -903,11 +907,19 @@
 				],
 				primary_action_label: __("Create group"),
 				primary_action: async () => {
-					const title = dialog.$body.find(".wah-group-title").val();
+					const title = (dialog.$body.find(".wah-group-title").val() || "").trim();
 					const participants = dialog.$body
 						.find(".wah-group-users input:checked")
 						.map((_, input) => input.value)
 						.get();
+					if (!title || !participants.length) {
+						frappe.msgprint({
+							title: __("Missing details"),
+							message: __("Enter a group name and tick at least one participant, then Create group again."),
+							indicator: "orange",
+						});
+						return;
+					}
 					const conversation = await apiCall("create_group_chat", {
 						title,
 						participants: JSON.stringify(participants),
@@ -916,10 +928,138 @@
 						dialog.hide();
 						await this.loadChats();
 						this.openChat(conversation.room);
+					} else {
+						frappe.msgprint({
+							title: __("Could not create group"),
+							message: __("Please check the error above and try again."),
+							indicator: "red",
+						});
 					}
 				},
 			});
 			dialog.show();
+		}
+
+		async openBroadcastDialog() {
+			// Meta's Cloud API has no group chats, so a broadcast group fans
+			// one message out to each member's individual WhatsApp chat.
+			const selected = new Map();
+			let currentRows = [];
+			const dialog = new frappe.ui.Dialog({
+				title: __("New WhatsApp broadcast group"),
+				fields: [
+					{
+						fieldtype: "HTML",
+						options: `
+							<p class="text-muted">${esc(__("Sends the same message to each contact's individual WhatsApp chat. Replies arrive in those individual chats."))}</p>
+							<label>${esc(__("Broadcast name"))}</label>
+							<input class="form-control wah-bcast-name" />
+							<label style="margin-top:10px">${esc(__("Add contacts"))}</label>
+							<input class="form-control wah-bcast-search" placeholder="${esc(__("Search customers, suppliers, employees, leads…"))}" />
+							<div class="wah-bcast-results" style="margin-top:8px; max-height:180px; overflow-y:auto"></div>
+							<div class="wah-bcast-selected" style="margin-top:8px"></div>
+							<label style="margin-top:10px">${esc(__("Message"))}</label>
+							<textarea class="form-control wah-bcast-message" rows="3"></textarea>`,
+					},
+				],
+				primary_action_label: __("Send broadcast"),
+				primary_action: async () => {
+					const name = (dialog.$body.find(".wah-bcast-name").val() || "").trim();
+					const message = (dialog.$body.find(".wah-bcast-message").val() || "").trim();
+					if (!name || !message || !selected.size) {
+						frappe.msgprint({
+							title: __("Missing details"),
+							message: __("Enter a broadcast name and message, and tick at least one contact."),
+							indicator: "orange",
+						});
+						return;
+					}
+					const members = [...selected.values()].map((row) => ({
+						phone: row.phone,
+						contact_name: row.label || "",
+						linked_doctype: row.linked_doctype || "",
+						linked_name: row.linked_name || "",
+					}));
+					const result = await apiCall("create_whatsapp_broadcast", {
+						name,
+						message,
+						members: JSON.stringify(members),
+					}).catch(() => null);
+					if (!result) {
+						frappe.msgprint({
+							title: __("Broadcast failed"),
+							message: __("Please check the error above and try again."),
+							indicator: "red",
+						});
+						return;
+					}
+					dialog.hide();
+					const problems = (result.members || [])
+						.filter((member) => member.status !== "Sent")
+						.map((member) => `${esc(member.contact_name || member.phone)} (${esc(member.status)}): ${esc(member.error || "")}`)
+						.join("<br />");
+					frappe.msgprint({
+						title: __("Broadcast finished"),
+						message:
+							`<p>${esc(__("Sent"))} <strong>${result.sent_count}</strong> / ${result.total_count}` +
+							(result.skipped_count ? ` · ${esc(__("Skipped (24h expired)"))}: <strong>${result.skipped_count}</strong>` : "") +
+							(result.failed_count ? ` · ${esc(__("Failed"))}: <strong>${result.failed_count}</strong>` : "") +
+							`</p>` +
+							(problems ? `<p>${problems}</p>` : ""),
+						indicator: result.failed_count || result.skipped_count ? "orange" : "green",
+					});
+					this.loadChats();
+				},
+			});
+			dialog.show();
+
+			const renderSelected = () => {
+				const wrap = dialog.$body.find(".wah-bcast-selected");
+				if (!selected.size) {
+					wrap.html(`<small class="text-muted">${esc(__("No contacts selected yet"))}</small>`);
+					return;
+				}
+				wrap.html(
+					`<small><strong>${selected.size}</strong> ${esc(__("selected"))}: ` +
+						[...selected.values()].map((row) => esc(row.label || row.phone)).join(", ") +
+						`</small>`
+				);
+			};
+			const runSearch = async (value) => {
+				const results = dialog.$body.find(".wah-bcast-results");
+				results.html(`<small class="text-muted">${esc(__("Searching…"))}</small>`);
+				try {
+					currentRows = await apiCall("search_contacts", { mode: "whatsapp", q: value || "" });
+				} catch {
+					currentRows = [];
+				}
+				if (!currentRows.length) {
+					results.html(`<small class="text-muted">${esc(__("No results"))}</small>`);
+					return;
+				}
+				results.html(
+					currentRows
+						.map(
+							(row, index) =>
+								`<label style="display:block"><input type="checkbox" class="wah-bcast-check" data-index="${index}" ${selected.has(row.phone) ? "checked" : ""} /> ${esc(row.label)} <small class="text-muted">${esc(row.sublabel || "")}</small></label>`
+						)
+						.join("")
+				);
+			};
+			dialog.$body.find(".wah-bcast-results").on("change", ".wah-bcast-check", (event) => {
+				const row = currentRows[Number(event.currentTarget.dataset.index)];
+				if (!row) return;
+				if (event.currentTarget.checked) selected.set(row.phone, row);
+				else selected.delete(row.phone);
+				renderSelected();
+			});
+			let timer = null;
+			dialog.$body.find(".wah-bcast-search").on("input", (event) => {
+				clearTimeout(timer);
+				timer = setTimeout(() => runSearch(event.currentTarget.value), 300);
+			});
+			renderSelected();
+			runSearch("");
 		}
 
 		showTyping(data) {

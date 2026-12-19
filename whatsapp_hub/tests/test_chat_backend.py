@@ -271,6 +271,57 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		)
 		self.assertEqual(len(team_states), 1)
 
+	def test_create_team_group_chat(self):
+		frappe.set_user(USER1)
+		conversation = hub_chat.create_group_chat("Test Group", [USER2, USER3])
+		self.assertEqual(conversation["room_type"], "Group")
+		self.assertEqual(len(conversation["participants"]), 3)
+		sent = hub_chat.send_team_message(conversation["room"], "Group hello")
+		self.assertEqual(sent["content"], "Group hello")
+
+		frappe.set_user(USER3)
+		chats = hub_chat.get_chats(mode="team")
+		self.assertTrue(any(chat["key"] == conversation["room"] for chat in chats))
+
+	def test_whatsapp_broadcast_fanout(self):
+		recent = "919876543230"
+		old = "919876543231"
+		assigned = "919876543232"
+		frappe.set_user("Administrator")
+		_insert_incoming(recent, "Recent hi")
+		_insert_incoming(old, "Old hi", backdate_hours=30)
+		_insert_incoming(assigned, "Assigned hi")
+		hub_chat.set_chat_state(mode="whatsapp", phone=assigned, assigned_to=USER2)
+
+		def fake_send_outgoing(doc):
+			doc.status = "Success"
+			doc.message_id = f"wamid.bcast.{frappe.generate_hash(length=4)}"
+
+		frappe.set_user(USER1)
+		with patch.object(WhatsAppMessage, "send_outgoing", fake_send_outgoing):
+			result = hub_chat.create_whatsapp_broadcast(
+				"Test Broadcast",
+				"Hello everyone",
+				[
+					{"phone": recent, "contact_name": "Recent Person"},
+					{"phone": old, "contact_name": "Old Person"},
+					{"phone": assigned, "contact_name": "Assigned Person"},
+				],
+			)
+		self.assertEqual(result["total_count"], 3)
+		self.assertEqual(result["sent_count"], 1)
+		self.assertEqual(result["skipped_count"], 1)
+		self.assertEqual(result["failed_count"], 1)
+		status_by_phone = {row["phone"]: row["status"] for row in result["members"]}
+		self.assertEqual(status_by_phone[recent], "Sent")
+		self.assertEqual(status_by_phone[old], "Skipped")
+		self.assertEqual(status_by_phone[assigned], "Failed")
+		self.assertTrue(
+			frappe.db.exists("WhatsApp Message", {"type": "Outgoing", "to": recent})
+		)
+		broadcasts = hub_chat.get_whatsapp_broadcasts()
+		self.assertTrue(any(row.broadcast_name == "Test Broadcast" for row in broadcasts))
+
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")
 		templates = hub_chat.get_templates()
