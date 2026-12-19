@@ -96,6 +96,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
 - Local dev bench (WSL2, built 2026-12-19): Ubuntu 24.04, user `frappe`,
   MariaDB 11.8.10 (utf8mb4, dev root/root on 127.0.0.1 — local only),
   Redis, Python 3.14.11, Node 24.24.0, Yarn 1.22.22, bench 5.32.0.
+- Local site setup wizard completed 2026-12-19: Company **X** (abbr X,
+  FY 2026-04-01–2027-03-31), country India, currency INR, timezone
+  Asia/Kolkata, chart `Standard`; `is_setup_complete=True` (fix script
+  `dev-setup/fix-setup-wizard.py`, see progress.md error log).
 - VPS site name(s); whether a staging site exists or must be created.
 - Exact `frappe_whatsapp` branch on the VPS (for local WSL clone parity).
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful

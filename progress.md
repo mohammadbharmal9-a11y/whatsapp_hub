@@ -99,6 +99,17 @@ _Last updated: 2026-12-19_
       install steps. Local dev server runs via `dev-setup/bench-start.sh`
       (see context.md for start/stop commands).
 
+- [x] 2026-12-19 — **Local site company setup completed.** Browser wizard submit
+      crashed (`AttributeError: 'NoneType' object has no attribute 'replace'`
+      in ERPNext `stage_fixtures`) because no `country` was submitted and the
+      frappe stage was already marked complete, so `set_missing_values()`
+      overwrote ERPNext task args with the empty System Settings country.
+      Fixed by pre-seeding System Settings (India/INR/Asia/Kolkata), resetting
+      per-app setup flags, and re-running `setup_complete` with the user's
+      company data (Company **X**, FY 2026-04-01…2027-03-31, chart
+      `Standard`). Result: company created,
+      `is_setup_complete=True`. Script: `dev-setup/fix-setup-wizard.py`.
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -138,3 +149,4 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Smoke test: all site routes 404 (`/login`, APIs) while static assets worked | Server started before `bench use test.localhost`; site config cached at worker start, `localhost` host matched no site | `bench use test.localhost` (serve_default_site) + restart `bench start`; use script files for WSL shell (PowerShell expands `$HOME`) | dev-setup/set-default-site.sh, bench-start.sh |
 | 2026-12-19 | Smoke test: PowerShell `Invoke-RestMethod` login POST timed out, never reached access log | .NET HTTP client hangs against Werkzeug dev server in this setup | Rewrote smoke test with `curl.exe` + cookie jar + JSON login body; login and all APIs then returned 200 | dev-setup/smoke-test.ps1 |
 | 2026-12-19 | `getpage?name=whatsapp-hub` HTTP 500 FileNotFoundError `page/whatsapp_hub` | Page folder/files used hyphenated name `whatsapp-hub`, but Frappe `load_assets()` uses `scrub(name)` = `whatsapp_hub` (underscores) | Renamed page folder + files to `whatsapp_hub.*` (Page doc/route stays `whatsapp-hub`); also removed stale hyphen folder from bench copy | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/* |
+| 2026-12-19 | ERPNext setup wizard: `AttributeError: 'NoneType' object has no attribute 'replace'` at `stage_fixtures` (`country.replace`) while setting up company on local site | Browser submit had no `country` (region step values missing); first attempt marked frappe stage complete with System Settings.country empty, so retries skip the frappe stage and `set_missing_values()` overwrites ERPNext task args with empty country | Pre-seed System Settings (India/INR/Asia/Kolkata), reset Installed Application setup flags, re-run `setup_complete` with full args via bench-env python from site dir; company X created, setup complete | dev-setup/fix-setup-wizard.py |
