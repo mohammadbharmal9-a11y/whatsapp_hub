@@ -1161,7 +1161,7 @@ def search_contacts(mode="whatsapp", q=""):
 	ensure_hub_access()
 	q = (q or "").strip()
 	if mode == "team":
-		filters = {"enabled": 1, "name": ["!=", frappe.session.user]}
+		filters = {"enabled": 1, "name": ["not in", [frappe.session.user, "Guest"]]}
 		or_filters = {}
 		if q:
 			or_filters = {"full_name": ["like", f"%{q}%"], "name": ["like", f"%{q}%"]}
@@ -1232,6 +1232,38 @@ def search_contacts(mode="whatsapp", q=""):
 		)
 		for row in contact_rows:
 			_add((row.label or "").strip() or row.name, row.mobile, row.mobile, "Contact", row.name)
+
+	# Existing WhatsApp chats (by profile name / phone in message history),
+	# including people who have no ERPNext contact document yet.
+	if q:
+		wa_rows = frappe.get_all(
+			"WhatsApp Message",
+			or_filters=[
+				["profile_name", "like", f"%{q}%"],
+				["from", "like", f"%{q}%"],
+				["to", "like", f"%{q}%"],
+			],
+			fields=["from", "to", "profile_name"],
+			order_by="creation desc",
+			limit=100,
+		)
+		seen_phones = {row["phone"] for row in results}
+		for row in wa_rows:
+			phone = normalize_phone(row.get("from") or row.get("to"))
+			if not phone or phone in seen_phones:
+				continue
+			seen_phones.add(phone)
+			label = (row.get("profile_name") or "").strip() or phone
+			results.append(
+				{
+					"label": label,
+					"sublabel": f"WhatsApp · {phone}",
+					"phone": phone,
+					"linked_doctype": "",
+					"linked_name": "",
+					"contact_doctype": "WhatsApp Chat",
+				}
+			)
 
 	results.sort(key=lambda item: item["label"].lower())
 	return results[:30]

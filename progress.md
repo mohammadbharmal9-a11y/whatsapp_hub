@@ -162,6 +162,17 @@ _Last updated: 2026-12-19_
       Sent/Failed/Skipped (24h-expired or assigned-to-other) recorded with
       errors; replies stay in individual chats. **Tests 12/12 pass.**
 
+- [x] 2026-12-19 — **Browser-verified group + broadcast GUI flows** (real
+      browser, hub1 login): Team → New chat → Create group chat now opens the
+      group form (first dialog hidden, participants listed); creating
+      “Browser Test Group” (hub4 ticked) succeeds and opens the group.
+      WhatsApp → New broadcast group button visible; contact picker initially
+      returned “No results” for existing WhatsApp-only contacts (Priya/Old
+      Enquiry have no ERPNext doc) — fixed by also searching WhatsApp Message
+      history (profile name/phone) in `search_contacts`. Broadcast send then
+      completed with correct summary: Sent 0/2, Skipped 1 (24h expired),
+      Failed 1 (assigned to hub2) with per-member reasons. Tests still 12/12.
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -205,4 +216,5 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Design gap (user review): every WhatsApp Hub user could read every WhatsApp conversation; contact search/link only knew Customer; team rooms readable via generic Desk DocType APIs by non-participants | v1 visibility was per-user presentation state only, with no conversation-level privacy | Pool→assigned-only visibility for WhatsApp chats (global assignment, assignee-state sync, enforced in list/open/send/read/state/typing); multi-doctype contact search/labels (Customer/Supplier/Lead/Employee/Contact); DocType permission_query_conditions + has_permission for rooms/messages/states. Verified by 3 new tests + HTTP seed/verify script | whatsapp_hub/api/chat.py, hooks.py, tests/test_chat_backend.py, dev-setup/seed-demo.py, verify-demo.ps1 |
 | 2026-12-19 | File upload from browser/curl failed `CSRFTokenError: Invalid Request` (HTTP 400) | JS used `window.csrf_token`, which only exists on website/generator pages; Desk exposes `frappe.csrf_token` in page HTML (no csrf cookie in v16) | JS now reads `(frappe.csrf_token || window.csrf_token)`; verify script extracts token from Desk HTML; upload then 200 and file flow verified end-to-end | whatsapp_hub/public/js/whatsapp_hub.js, dev-setup/verify-five-users.ps1 |
 | 2026-12-19 | Team “Create group chat” appeared to do nothing (user report) | Group button wired with `document.querySelector`+`setTimeout` (hidden dialogs persist in DOM, first match wins) and opened a second dialog over the still-open first — stacked/invisible | Wire scoped via `dialog.$body.find(...)` like other dialogs, hide first dialog before opening the group dialog; same pattern for new broadcast button; add name/participant validation. Backend group creation was always fine (seeded Demo Team group) | whatsapp_hub/public/js/whatsapp_hub.js |
+| 2026-12-19 | Broadcast/new-chat picker: “No results” for existing WhatsApp contacts with no ERPNext document (browser-verified) | `search_contacts` (WhatsApp mode) only searched Customer/Supplier/Lead/Employee/Contact DocTypes | Also search WhatsApp Message history by profile name/phone and return those chats (labelled `WhatsApp · <phone>`, no linked doc); dedupe by phone. Re-verified in browser: Priya/Old Enquiry found, broadcast sent with correct per-member summary | whatsapp_hub/api/chat.py |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |
