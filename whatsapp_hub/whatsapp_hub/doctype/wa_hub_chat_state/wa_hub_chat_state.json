@@ -1,0 +1,146 @@
+{
+ "autoname": "hash",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "state_key",
+  "user",
+  "chat_mode",
+  "phone",
+  "room",
+  "is_pinned",
+  "is_starred",
+  "is_archived",
+  "is_muted",
+  "assigned_to",
+  "linked_doctype",
+  "linked_name",
+  "last_read_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "state_key",
+   "fieldtype": "Data",
+   "label": "State Key",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "default": "WhatsApp",
+   "fieldname": "chat_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Chat Mode",
+   "options": "WhatsApp\nTeam",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:doc.chat_mode == 'WhatsApp'",
+   "fieldname": "phone",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Phone"
+  },
+  {
+   "depends_on": "eval:doc.chat_mode == 'Team'",
+   "fieldname": "room",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Room",
+   "options": "WA Hub Chat Room"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_pinned",
+   "fieldtype": "Check",
+   "label": "Is Pinned"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_starred",
+   "fieldtype": "Check",
+   "label": "Is Starred"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_archived",
+   "fieldtype": "Check",
+   "label": "Is Archived"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_muted",
+   "fieldtype": "Check",
+   "label": "Is Muted"
+  },
+  {
+   "fieldname": "assigned_to",
+   "fieldtype": "Link",
+   "label": "Assigned To",
+   "options": "User"
+  },
+  {
+   "fieldname": "linked_doctype",
+   "fieldtype": "Link",
+   "label": "Linked DocType",
+   "options": "DocType"
+  },
+  {
+   "fieldname": "linked_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Linked Name",
+   "options": "linked_doctype"
+  },
+  {
+   "fieldname": "last_read_at",
+   "fieldtype": "Datetime",
+   "label": "Last Read At"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-19 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "WhatsApp Hub",
+ "name": "WA Hub Chat State",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "WhatsApp Hub User",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

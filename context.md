@@ -1,0 +1,95 @@
+# 01 — Context: WhatsApp-like Chat App for ERPNext 16
+
+_Last updated: 2026-12-19 (planning phase, no code built yet)_
+
+## Goal
+
+Build a completely working custom Frappe app that gives ERPNext 16 a
+WhatsApp-like chat experience (like WhatsApp on PC / Phone), installable on
+the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
+
+## Environment (known)
+
+- Server: user's own Linux VPS, Ubuntu 24.04.
+- ERPNext: version 16, already installed and working on the VPS.
+- Already installed on VPS: `frappe_whatsapp` by Shridhar Patil
+  (GitHub: `shridarpatil/frappe_whatsapp`) — Meta WhatsApp Cloud API
+  integration for Frappe/ERPNext (send/receive, templates, webhooks,
+  media, notifications, bulk messaging, multi-account).
+  **User states it is working with a live Meta number** (webhook/credentials
+  assumed verified — still to be confirmed by a test round-trip in Phase 0).
+- Existing UI app by the same author: `whatsapp_chat`
+  (GitHub: `shridarpatil/whatsapp_chat`) — a Desk chat-bubble UI on top of
+  `frappe_whatsapp`. Known problem (user-reported): it has glitches and is
+  not an exact WhatsApp clone.
+- Local workspace: `D:\Opencode Projects\Whatsapp Chat app in ERPNext16`
+  (currently empty — no code yet, not a git repo yet).
+- Deployment route: this project will live in a new GitHub repo owned by the
+  user; the VPS will install it with `bench get-app <repo>` +
+  `bench --site <site> install-app <app>`.
+
+## Decisions confirmed by user (2026-12-19)
+
+1. **Chat type: BOTH**
+   - External: staff ↔ customers on WhatsApp via Meta Cloud API
+     (`frappe_whatsapp` backend, WhatsApp Business number).
+   - Internal: ERPNext user ↔ ERPNext user chat inside ERPNext.
+2. **Build strategy: FRESH app** depending on `frappe_whatsapp`
+   (not a fork of `whatsapp_chat`). Reuse `frappe_whatsapp` DocTypes/APIs;
+   do not inherit `whatsapp_chat` glitches.
+3. **UI placement: BOTH**
+   - Full-page two-pane workspace page (desktop: chat list + conversation;
+     mobile: one pane at a time) — closest to WhatsApp Web / Phone.
+   - Floating Desk chat bubble as quick launcher/compact view.
+4. **MVP scope: Core + business extras**
+   - Core WhatsApp clone: chat list + search, unread counts/badges,
+     conversation view with date separators, text/image/document/audio/video
+     send & receive, sent/delivered/read ticks, emoji picker,
+     realtime (typing/online/new-message) updates, fully responsive.
+   - Business extras: assign contact/conversation to a user, pin/star/archive
+     chats, link chat to ERPNext Customer/Lead, send approved template when
+     outside the 24-hour window, quick replies.
+   - Explicitly NOT in MVP: WhatsApp voice/video calling (Meta Cloud API
+     does not support calling) and voice-note recording polish beyond
+     audio message playback/send of files (revisit in later phase if wanted).
+5. **Dev environment: WSL2 on this Windows PC** — Ubuntu 24.04 in WSL2,
+   `bench init --frappe-branch version-16`, develop/test locally, push to
+   GitHub, then `bench get-app` on the VPS (staging site first).
+6. **App / repo name: `whatsapp_hub`**, GitHub repo **public** (simplest
+   `bench get-app https://github.com/<user>/whatsapp_hub --branch version-16`).
+7. **Documents — location rule (CORRECTED by user, 2026-12-19)**: on this
+   device, keep **everything only inside the project folder**
+   `D:\Opencode Projects\Whatsapp Chat app in ERPNext16` — the three living
+   docs (`context.md` / `progress.md` / `plan.md`) and all other code/files
+   required by this project. The copies currently in
+   `C:\Users\MB\.opencode\plan\` exist only because Plan mode restricts
+   writes to that folder; as the first build step they will be **moved into
+   the project folder and the plan-folder copies removed**, making the
+   project folder the sole local location. The same three docs are also
+   committed in the GitHub repo root (the repo *is* this project folder
+   pushed) so the VPS/git history carry them.
+
+## Hard constraints
+
+- Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:
+  Python 3.14+, Node 24+ expected for v16 — to verify on VPS).
+- `frappe_whatsapp` is a REQUIRED dependency — our app must declare it in
+  `hooks.py` (`required_apps`) and install after it.
+- Meta rules still apply and cannot be designed away: free-form messages only
+  inside the customer 24-hour window; outside it, an approved template
+  message is required.
+- Secrets (Meta access token etc.) stay inside `frappe_whatsapp` settings —
+  never in our JS or repo.
+- No edits to ERPNext/Frappe core; everything lives in the custom app.
+
+## Open questions (remaining Phase 0 items)
+
+- GitHub username: **known** — `mohammadbharmal9-a11y` (gh CLI already
+  authenticated on this PC; repo will be that user's public `whatsapp_hub`).
+- Local dev bench (WSL2, built 2026-12-19): Ubuntu 24.04, user `frappe`,
+  MariaDB 11.8.10 (utf8mb4, dev root/root on 127.0.0.1 — local only),
+  Redis, Python 3.14.11, Node 24.24.0, Yarn 1.22.22, bench 5.32.0.
+- VPS site name(s); whether a staging site exists or must be created.
+- Exact `frappe_whatsapp` branch on the VPS (for local WSL clone parity).
+- Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
+  for the audit, not blocking since we are building fresh.

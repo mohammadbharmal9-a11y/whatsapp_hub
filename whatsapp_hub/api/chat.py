@@ -1,0 +1,915 @@
+# Copyright (c) 2026, mohammadbharmal9-a11y and contributors
+# For license information, please see license.txt
+
+"""WhatsApp Hub chat APIs.
+
+External (WhatsApp) chats read/aggregate the ``WhatsApp Message`` documents
+created by the ``frappe_whatsapp`` app and send by inserting new
+``WhatsApp Message`` documents (its controller posts to Meta before_insert).
+Internal (team) chats use this app's own WA Hub Chat Room/Message DocTypes.
+Per-user presentation state (pin/star/archive/mute/assign/link/read) lives in
+``WA Hub Chat State``.
+"""
+
+import html
+import json
+import re
+
+import frappe
+from frappe import _
+from frappe.utils import add_to_date, get_datetime, now_datetime
+
+HUB_ROLES = {"System Manager", "WhatsApp Hub User"}
+MEDIA_LABELS = {
+	"image": "[Image]",
+	"document": "[Document]",
+	"audio": "[Audio]",
+	"video": "[Video]",
+	"location": "[Location]",
+	"contact": "[Contact]",
+	"flow": "[Form]",
+	"order": "[Order]",
+	"reaction": "[Reaction]",
+}
+
+# SQL expression: digits-only phone from a WhatsApp Message row expression.
+def _clean_phone_sql(expr):
+	return (
+		f"REPLACE(REPLACE(REPLACE(REPLACE(REPLACE({expr}, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')"
+	)
+
+
+_PHONE_KEY = _clean_phone_sql("COALESCE(NULLIF(m.`to`, ''), m.`from`)")
+
+
+def normalize_phone(value):
+	return re.sub(r"\D", "", value or "")
+
+
+def strip_tags(value):
+	text = re.sub(r"<[^>]+>", " ", value or "")
+	return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def _ts(value):
+	if not value:
+		return ""
+	return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def ensure_hub_access():
+	roles = set(frappe.get_roles(frappe.session.user))
+	if not roles.intersection(HUB_ROLES):
+		frappe.throw(
+			_("You do not have access to WhatsApp Hub. Ask an administrator to grant the WhatsApp Hub User role."),
+			frappe.PermissionError,
+		)
+
+
+# ---------------------------------------------------------------------------
+# WA Hub Chat State helpers
+# ---------------------------------------------------------------------------
+
+def state_key(chat_mode, user, phone=None, room=None):
+	phone = normalize_phone(phone) if phone else None
+	return "|".join(part for part in [chat_mode, user, phone or room] if part)
+
+
+def get_or_create_state(user, chat_mode, phone=None, room=None):
+	ensure_hub_access()
+	key = state_key(chat_mode, user, phone=phone, room=room)
+	if frappe.db.exists("WA Hub Chat State", key):
+		return frappe.get_doc("WA Hub Chat State", key)
+
+	doc = frappe.get_doc(
+		{
+			"doctype": "WA Hub Chat State",
+			"user": user,
+			"chat_mode": chat_mode,
+			"phone": normalize_phone(phone) if phone else None,
+			"room": room or None,
+		}
+	)
+	doc.insert(ignore_permissions=True)
+	return doc
+
+
+def _get_state_map(chat_mode):
+	states = frappe.get_all(
+		"WA Hub Chat State",
+		filters={"user": frappe.session.user, "chat_mode": chat_mode},
+		fields=[
+			"name", "phone", "room", "is_pinned", "is_starred", "is_archived", "is_muted",
+			"assigned_to", "linked_doctype", "linked_name", "last_read_at",
+		],
+	)
+	key_field = "phone" if chat_mode == "WhatsApp" else "room"
+	return {row.get(key_field): row for row in states if row.get(key_field)}
+
+
+def _state_payload(state):
+	if not state:
+		return {
+			"is_pinned": 0, "is_starred": 0, "is_archived": 0, "is_muted": 0,
+			"assigned_to": None, "linked_doctype": None, "linked_name": None,
+		}
+	return {
+		"is_pinned": int(state.get("is_pinned") or 0),
+		"is_starred": int(state.get("is_starred") or 0),
+		"is_archived": int(state.get("is_archived") or 0),
+		"is_muted": int(state.get("is_muted") or 0),
+		"assigned_to": state.get("assigned_to"),
+		"linked_doctype": state.get("linked_doctype"),
+		"linked_name": state.get("linked_name"),
+	}
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp (external) chats
+# ---------------------------------------------------------------------------
+
+def _customer_map(phones):
+	"""Map last-10-digits -> (customer_name, customer) for the given phones."""
+	last10s = {phone[-10:] for phone in phones if phone and len(phone) >= 10}
+	if not last10s:
+		return {}
+	conditions = " OR ".join(["mobile_no LIKE %s"] * len(last10s))
+	rows = frappe.db.sql(
+		f"SELECT name, customer_name, mobile_no FROM `tabCustomer` WHERE ({conditions}) LIMIT 1000",
+		tuple(f"%{digits}" for digits in sorted(last10s)),
+		as_dict=True,
+	)
+	result = {}
+	for row in rows:
+		digits = normalize_phone(row.mobile_no)
+		if digits:
+			result[digits[-10:]] = (row.customer_name, row.name)
+	return result
+
+
+def _whatsapp_chats(search="", filter_name="all"):
+	user = frappe.session.user
+	pairs = (user,)
+	latest_sql = f"""
+		SELECT
+			t.name, t.type, t.status, t.`to`, t.`from`, t.message, t.content_type,
+			t.attach, t.message_id, t.profile_name, t.whatsapp_account, t.creation,
+			t.phone_norm,
+			(SELECT COUNT(*) FROM `tabWhatsApp Message` u
+				WHERE u.type = 'Incoming'
+				AND {_clean_phone_sql("COALESCE(NULLIF(u.`from`, ''), u.`to`)")} = phone_norm
+				AND (s.last_read_at IS NULL OR u.creation > s.last_read_at)
+				AND IFNULL(u.status, '') != 'marked as read') AS unread_count
+		FROM (
+			SELECT m.*, {_PHONE_KEY} AS phone_norm, ROW_NUMBER() OVER (
+				PARTITION BY {_PHONE_KEY} ORDER BY m.creation DESC
+			) AS rn
+			FROM `tabWhatsApp Message` m
+			WHERE {_PHONE_KEY} != ''
+		) t
+		LEFT JOIN `tabWA Hub Chat State` s
+			ON s.user = %s AND s.chat_mode = 'WhatsApp' AND s.phone = t.phone_norm
+		WHERE t.rn = 1
+		ORDER BY t.creation DESC
+	"""
+	rows = frappe.db.sql(latest_sql, pairs, as_dict=True)
+
+	last_incoming = {}
+	incoming_rows = frappe.db.sql(
+		f"""
+		SELECT {_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")} AS phone_norm,
+			MAX(m.creation) AS last_incoming_at
+		FROM `tabWhatsApp Message` m
+		WHERE m.type = 'Incoming'
+		GROUP BY phone_norm
+		""",
+		as_dict=True,
+	)
+	for row in incoming_rows:
+		last_incoming[row.phone_norm] = row.last_incoming_at
+
+	states = _get_state_map("WhatsApp")
+	customers = _customer_map([row.phone_norm for row in rows])
+	now = now_datetime()
+	search_text = (search or "").strip().lower()
+	chats = []
+
+	for row in rows:
+		phone = row.phone_norm
+		state = states.get(phone) or {}
+		preview = strip_tags(row.message)
+		if not preview:
+			preview = MEDIA_LABELS.get(row.content_type or "", "[Message]")
+
+		customer = customers.get(phone[-10:]) if phone else None
+		name = row.profile_name or (customer[0] if customer else None) or phone
+
+		last_incoming_at = last_incoming.get(phone)
+		window_expires_at = add_to_date(last_incoming_at, hours=24) if last_incoming_at else None
+
+		chat = {
+			"mode": "whatsapp",
+			"key": phone,
+			"phone": phone,
+			"name": name,
+			"customer": customer[1] if customer else None,
+			"last_message": preview,
+			"last_time": _ts(row.creation),
+			"last_outgoing": 1 if row.type == "Outgoing" else 0,
+			"last_status": row.status or "",
+			"last_content_type": row.content_type or "text",
+			"unread_count": int(row.unread_count or 0),
+			"in_window": 1 if window_expires_at and window_expires_at > now else 0,
+			"window_expires_at": _ts(window_expires_at),
+			**_state_payload(state if state else None),
+		}
+
+		if search_text and search_text not in (chat["name"] or "").lower() and search_text not in phone:
+			continue
+		if filter_name == "unread" and not chat["unread_count"]:
+			continue
+		if filter_name == "pinned" and not chat["is_pinned"]:
+			continue
+		if filter_name == "starred" and not chat["is_starred"]:
+			continue
+		if filter_name == "archived" and not chat["is_archived"]:
+			continue
+		if filter_name != "archived" and chat["is_archived"]:
+			continue
+		chats.append(chat)
+
+	chats.sort(key=lambda c: (c["is_pinned"], c["is_archived"], c["last_time"]), reverse=True)
+	return chats
+
+
+def _wa_message_dict(row):
+	return {
+		"name": row.name,
+		"outgoing": 1 if row.type == "Outgoing" else 0,
+		"content_type": row.content_type or "text",
+		"message": strip_tags(row.message),
+		"attach": row.attach or "",
+		"status": row.status or "",
+		"creation": _ts(row.creation),
+		"message_id": row.message_id or "",
+		"profile_name": row.profile_name or "",
+		"template": row.template or "",
+		"is_reply": int(row.is_reply or 0),
+		"reply_to_message_id": row.reply_to_message_id or "",
+	}
+
+
+def _window_info(phone):
+	row = frappe.db.sql(
+		f"""
+		SELECT MAX(m.creation) AS last_incoming_at
+		FROM `tabWhatsApp Message` m
+		WHERE m.type = 'Incoming'
+			AND {_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")} = %s
+		""",
+		(phone,),
+		as_dict=True,
+	)
+	last_incoming_at = row[0].last_incoming_at if row else None
+	window_expires_at = add_to_date(last_incoming_at, hours=24) if last_incoming_at else None
+	return {
+		"in_window": 1 if window_expires_at and window_expires_at > now_datetime() else 0,
+		"window_expires_at": _ts(window_expires_at),
+		"last_incoming_at": _ts(last_incoming_at),
+	}
+
+
+def _check_window(phone):
+	info = _window_info(phone)
+	if not info["in_window"]:
+		frappe.throw(
+			_(
+				"This customer has not messaged you in the last 24 hours, so a free-form message cannot be sent. "
+				"Send an approved template message instead."
+			)
+		)
+	return info
+
+
+@frappe.whitelist()
+def get_whatsapp_conversation(phone, limit=50, before=None):
+	ensure_hub_access()
+	phone = normalize_phone(phone)
+	limit = max(1, min(int(limit or 50), 200))
+
+	params = [phone]
+	before_sql = ""
+	if before:
+		before_sql = " AND m.creation < %s"
+		params.append(get_datetime(before))
+	params.append(limit)
+
+	rows = frappe.db.sql(
+		f"""
+		SELECT m.name, m.type, m.`to`, m.`from`, m.message, m.content_type, m.attach,
+			m.status, m.creation, m.message_id, m.profile_name, m.template,
+			m.is_reply, m.reply_to_message_id
+		FROM `tabWhatsApp Message` m
+		WHERE {_PHONE_KEY} = %s{before_sql}
+		ORDER BY m.creation DESC
+		LIMIT %s
+		""",
+		tuple(params),
+		as_dict=True,
+	)
+	rows.reverse()
+
+	state = _get_state_map("WhatsApp").get(phone)
+	profile = rows[-1].profile_name if rows and rows[-1].get("profile_name") else None
+	customer = _customer_map([phone]).get(phone[-10:]) if phone else None
+
+	return {
+		"phone": phone,
+		"name": profile or (customer[0] if customer else None) or phone,
+		"customer": customer[1] if customer else None,
+		"messages": [_wa_message_dict(row) for row in rows],
+		"state": _state_payload(state),
+		**_window_info(phone),
+	}
+
+
+def _insert_whatsapp_message(values):
+	doc = frappe.get_doc({"doctype": "WhatsApp Message", **values})
+	doc.insert(ignore_permissions=True)
+	return doc
+
+
+@frappe.whitelist()
+def send_whatsapp_text(phone, content, reply_to_message_id=None):
+	ensure_hub_access()
+	phone = normalize_phone(phone)
+	content = (content or "").strip()
+	if not content:
+		frappe.throw(_("Message text is required."))
+	_check_window(phone)
+
+	doc = _insert_whatsapp_message(
+		{
+			"type": "Outgoing",
+			"to": phone,
+			"message": content,
+			"message_type": "Manual",
+			"content_type": "text",
+			"reply_to_message_id": reply_to_message_id or None,
+			"is_reply": 1 if reply_to_message_id else 0,
+		}
+	)
+	return _wa_message_dict(doc)
+
+
+@frappe.whitelist()
+def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None):
+	ensure_hub_access()
+	phone = normalize_phone(phone)
+	if not file_url:
+		frappe.throw(_("Attachment is required."))
+	_check_window(phone)
+
+	content_type = "document"
+	file_row = frappe.db.get_value("File", {"file_url": file_url}, ["file_name", "mime_type"], as_dict=True)
+	if file_row and file_row.mime_type:
+		mime = file_row.mime_type.split(";")[0].strip().lower()
+		if mime.startswith("image/"):
+			content_type = "image"
+		elif mime.startswith("video/"):
+			content_type = "video"
+		elif mime.startswith("audio/"):
+			content_type = "audio"
+
+	doc = _insert_whatsapp_message(
+		{
+			"type": "Outgoing",
+			"to": phone,
+			"message": caption or "",
+			"message_type": "Manual",
+			"content_type": content_type,
+			"attach": file_url,
+			"reply_to_message_id": reply_to_message_id or None,
+			"is_reply": 1 if reply_to_message_id else 0,
+		}
+	)
+	return _wa_message_dict(doc)
+
+
+@frappe.whitelist()
+def send_whatsapp_template(phone, template, parameters=None):
+	ensure_hub_access()
+	phone = normalize_phone(phone)
+	if not template or not frappe.db.exists("WhatsApp Templates", template):
+		frappe.throw(_("Please select a valid WhatsApp template."))
+
+	if isinstance(parameters, str):
+		parameters = json.loads(parameters or "[]")
+	parameters = [str(value) for value in (parameters or [])]
+	body_param = json.dumps({str(index + 1): value for index, value in enumerate(parameters)})
+
+	doc = _insert_whatsapp_message(
+		{
+			"type": "Outgoing",
+			"to": phone,
+			"message_type": "Template",
+			"content_type": "text",
+			"template": template,
+			"body_param": body_param,
+		}
+	)
+	return _wa_message_dict(doc)
+
+
+@frappe.whitelist()
+def mark_whatsapp_read(phone):
+	ensure_hub_access()
+	phone = normalize_phone(phone)
+	state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
+	state.last_read_at = now_datetime()
+	state.save(ignore_permissions=True)
+
+	latest = frappe.db.sql(
+		f"""
+		SELECT m.name FROM `tabWhatsApp Message` m
+		WHERE m.type = 'Incoming' AND {_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")} = %s
+		ORDER BY m.creation DESC LIMIT 1
+		""",
+		(phone,),
+	)
+	if latest:
+		doc = frappe.get_doc("WhatsApp Message", latest[0][0])
+		account = frappe.db.get_value(
+			"WhatsApp Account", doc.whatsapp_account, "allow_auto_read_receipt"
+		)
+		if account and doc.status != "marked as read" and doc.message_id:
+			try:
+				doc.send_read_receipt()
+			except Exception:
+				frappe.log_error("WhatsApp Hub: read receipt failed", frappe.get_traceback())
+
+	return {"phone": phone, "unread_count": 0}
+
+
+@frappe.whitelist()
+def get_templates():
+	ensure_hub_access()
+	rows = frappe.get_all(
+		"WhatsApp Templates",
+		fields=[
+			"name", "template_name", "actual_name", "language_code",
+			"category", "status", "header_type", "sample_values", "template",
+		],
+		order_by="template_name asc",
+	)
+	templates = []
+	for row in rows:
+		body = strip_tags(row.template)
+		placeholders = [int(n) for n in re.findall(r"\{\{(\d+)\}\}", body or "")]
+		if placeholders:
+			param_count = max(placeholders)
+		elif row.sample_values:
+			param_count = len([v for v in row.sample_values.split(",") if v.strip()])
+		else:
+			param_count = 0
+		templates.append(
+			{
+				"name": row.name,
+				"template_name": row.template_name,
+				"actual_name": row.actual_name or row.template_name,
+				"language_code": row.language_code or "",
+				"category": row.category or "",
+				"status": row.status or "",
+				"header_type": row.header_type or "",
+				"param_count": param_count,
+				"body": body,
+			}
+		)
+	return templates
+
+
+# ---------------------------------------------------------------------------
+# Team (internal) chats
+# ---------------------------------------------------------------------------
+
+def _team_participants(room):
+	return frappe.get_all(
+		"WA Hub Chat Participant",
+		filters={"parent": room, "parenttype": "WA Hub Chat Room"},
+		fields=["name", "user", "last_seen_at", "is_admin"],
+	)
+
+
+def _ensure_room_access(room):
+	ensure_hub_access()
+	if not frappe.db.exists("WA Hub Chat Room", room):
+		frappe.throw(_("Chat room not found."), frappe.DoesNotExistError)
+	participants = _team_participants(room)
+	if frappe.session.user not in [row.user for row in participants] and "System Manager" not in frappe.get_roles():
+		frappe.throw(_("You are not a participant of this chat."), frappe.PermissionError)
+	return participants
+
+
+def _team_room_title(room_doc, participants):
+	if room_doc.room_type == "Group":
+		return room_doc.title or _("Group chat")
+	others = [row.user for row in participants if row.user != frappe.session.user]
+	if not others:
+		return room_doc.title or frappe.session.user
+	other = others[0]
+	return frappe.db.get_value("User", other, "full_name") or other
+
+
+def _serialize_team_message(row, participants):
+	seen_count = 0
+	if participants:
+		seen_count = sum(
+			1
+			for participant in participants
+			if participant.last_seen_at and get_datetime(participant.last_seen_at) >= get_datetime(row.creation)
+		)
+	return {
+		"name": row.name,
+		"room": row.room,
+		"sender": row.sender,
+		"sender_name": frappe.db.get_value("User", row.sender, "full_name") or row.sender,
+		"message_type": row.message_type,
+		"content": row.content or "",
+		"file": row.file or "",
+		"file_name": frappe.db.get_value("File", {"file_url": row.file}, "file_name") if row.file else "",
+		"reply_to": row.reply_to or "",
+		"creation": _ts(row.creation),
+		"seen_count": seen_count,
+		"participant_count": len(participants or []),
+	}
+
+
+def _team_chats(search="", filter_name="all"):
+	user = frappe.session.user
+	room_names = frappe.get_all(
+		"WA Hub Chat Participant", filters={"user": user}, fields=["parent"], pluck="parent"
+	)
+	rooms = (
+		frappe.get_all(
+			"WA Hub Chat Room",
+			filters={"name": ["in", room_names]},
+			fields=[
+				"name", "room_type", "title", "last_message_at",
+				"last_message_preview", "last_message_sender",
+			],
+		)
+		if room_names
+		else []
+	)
+	states = _get_state_map("Team")
+	search_text = (search or "").strip().lower()
+	chats = []
+
+	for room in rooms:
+		participants = _team_participants(room.name)
+		me = next((row for row in participants if row.user == user), None)
+		unread = 0
+		if me:
+			unread = frappe.db.count(
+				"WA Hub Chat Message",
+				filters={
+					"room": room.name,
+					"sender": ["!=", user],
+					"creation": [">", me.last_seen_at] if me.last_seen_at else [">", "1900-01-01 00:00:00"],
+				},
+			)
+		state = states.get(room.name) or {}
+		title = _team_room_title(room, participants)
+		chat = {
+			"mode": "team",
+			"key": room.name,
+			"room": room.name,
+			"room_type": room.room_type,
+			"title": title,
+			"name": title,
+			"participants": [row.user for row in participants],
+			"last_message": room.last_message_preview or "",
+			"last_time": _ts(room.last_message_at),
+			"last_sender": room.last_message_sender or "",
+			"unread_count": int(unread or 0),
+			**_state_payload(state if state else None),
+		}
+		if search_text and search_text not in title.lower():
+			continue
+		if filter_name == "unread" and not chat["unread_count"]:
+			continue
+		if filter_name == "pinned" and not chat["is_pinned"]:
+			continue
+		if filter_name == "starred" and not chat["is_starred"]:
+			continue
+		if filter_name == "archived" and not chat["is_archived"]:
+			continue
+		if filter_name != "archived" and chat["is_archived"]:
+			continue
+		chats.append(chat)
+
+	chats.sort(key=lambda c: (c["is_pinned"], c["is_archived"], c["last_time"]), reverse=True)
+	return chats
+
+
+@frappe.whitelist()
+def get_chats(mode="whatsapp", search="", filter="all"):
+	ensure_hub_access()
+	if mode == "team":
+		return _team_chats(search=search, filter_name=filter or "all")
+	return _whatsapp_chats(search=search, filter_name=filter or "all")
+
+
+@frappe.whitelist()
+def open_direct_chat(other_user):
+	ensure_hub_access()
+	if not other_user or other_user == frappe.session.user:
+		frappe.throw(_("Please select another user to chat with."))
+	if not frappe.db.exists("User", other_user):
+		frappe.throw(_("User {0} does not exist.").format(other_user), frappe.DoesNotExistError)
+
+	room_name = None
+	candidates = frappe.db.sql(
+		"""
+		SELECT parent FROM `tabWA Hub Chat Participant`
+		WHERE parenttype = 'WA Hub Chat Room' AND user IN (%s, %s)
+		GROUP BY parent HAVING COUNT(DISTINCT user) = 2
+		""",
+		(frappe.session.user, other_user),
+	)
+	for (candidate,) in candidates:
+		if frappe.db.get_value("WA Hub Chat Room", candidate, "room_type") == "Direct":
+			room_name = candidate
+			break
+
+	if not room_name:
+		room = frappe.get_doc(
+			{
+				"doctype": "WA Hub Chat Room",
+				"room_type": "Direct",
+				"participants": [
+					{"user": frappe.session.user},
+					{"user": other_user, "is_admin": 1},
+				],
+			}
+		)
+		room.insert(ignore_permissions=True)
+		room_name = room.name
+
+	return get_team_conversation(room_name)
+
+
+@frappe.whitelist()
+def create_group_chat(title, participants):
+	ensure_hub_access()
+	if isinstance(participants, str):
+		participants = json.loads(participants or "[]")
+	users = []
+	for user in [frappe.session.user] + list(participants or []):
+		if user and user not in users:
+			users.append(user)
+	if len(users) < 2:
+		frappe.throw(_("A group chat needs at least one other participant."))
+
+	room = frappe.get_doc(
+		{
+			"doctype": "WA Hub Chat Room",
+			"room_type": "Group",
+			"title": (title or "").strip() or _("Group chat"),
+			"participants": [
+				{"user": user, "is_admin": 1 if index == 0 else 0} for index, user in enumerate(users)
+			],
+		}
+	)
+	room.insert(ignore_permissions=True)
+	return get_team_conversation(room.name)
+
+
+@frappe.whitelist()
+def get_team_conversation(room, limit=50, before=None):
+	participants = _ensure_room_access(room)
+	limit = max(1, min(int(limit or 50), 200))
+	filters = {"room": room}
+	if before:
+		filters["creation"] = ["<", get_datetime(before)]
+	rows = frappe.get_all(
+		"WA Hub Chat Message",
+		filters=filters,
+		fields=["name", "room", "sender", "message_type", "content", "file", "reply_to", "creation"],
+		order_by="creation desc",
+		limit=limit,
+	)
+	rows.reverse()
+	room_doc = frappe.get_doc("WA Hub Chat Room", room)
+	state = _get_state_map("Team").get(room)
+	return {
+		"room": room,
+		"room_type": room_doc.room_type,
+		"title": _team_room_title(room_doc, participants),
+		"participants": [
+			{
+				"user": row.user,
+				"full_name": frappe.db.get_value("User", row.user, "full_name") or row.user,
+				"is_admin": int(row.is_admin or 0),
+			}
+			for row in participants
+		],
+		"messages": [_serialize_team_message(row, participants) for row in rows],
+		"state": _state_payload(state),
+	}
+
+
+@frappe.whitelist()
+def send_team_message(room, content="", file_url=None, message_type="Text", reply_to=None):
+	_ensure_room_access(room)
+	doc = frappe.get_doc(
+		{
+			"doctype": "WA Hub Chat Message",
+			"room": room,
+			"sender": frappe.session.user,
+			"message_type": message_type or "Text",
+			"content": content or "",
+			"file": file_url or None,
+			"reply_to": reply_to or None,
+		}
+	)
+	doc.insert(ignore_permissions=True)
+	participants = _team_participants(room)
+	return _serialize_team_message(doc, participants)
+
+
+@frappe.whitelist()
+def mark_team_read(room):
+	participants = _ensure_room_access(room)
+	me = next((row for row in participants if row.user == frappe.session.user), None)
+	if me:
+		frappe.db.set_value("WA Hub Chat Participant", me.name, "last_seen_at", now_datetime())
+		for participant in participants:
+			if participant.user != frappe.session.user:
+				frappe.publish_realtime(
+					"wa_hub_seen", {"room": room, "user": frappe.session.user}, user=participant.user
+				)
+	state = get_or_create_state(frappe.session.user, "Team", room=room)
+	state.last_read_at = now_datetime()
+	state.save(ignore_permissions=True)
+	return {"room": room, "unread_count": 0}
+
+
+# ---------------------------------------------------------------------------
+# Shared: state, search, counts, typing
+# ---------------------------------------------------------------------------
+
+@frappe.whitelist()
+def set_chat_state(
+	mode,
+	phone=None,
+	room=None,
+	is_pinned=None,
+	is_starred=None,
+	is_archived=None,
+	is_muted=None,
+	assigned_to=None,
+	linked_doctype=None,
+	linked_name=None,
+):
+	ensure_hub_access()
+	if mode == "team":
+		_ensure_room_access(room)
+		state = get_or_create_state(frappe.session.user, "Team", room=room)
+	else:
+		state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
+
+	def _to_int(value):
+		return 1 if str(value).lower() in ("1", "true", "yes") else 0
+
+	updates = {}
+	for field, value in [
+		("is_pinned", is_pinned),
+		("is_starred", is_starred),
+		("is_archived", is_archived),
+		("is_muted", is_muted),
+	]:
+		if value is not None:
+			updates[field] = _to_int(value)
+	if assigned_to is not None:
+		updates["assigned_to"] = assigned_to or None
+	if linked_doctype is not None:
+		updates["linked_doctype"] = linked_doctype or None
+	if linked_name is not None:
+		updates["linked_name"] = linked_name or None
+	if (
+		updates.get("linked_doctype")
+		and updates.get("linked_name")
+		and not frappe.db.exists(updates["linked_doctype"], updates["linked_name"])
+	):
+		frappe.throw(_("Linked document {0} / {1} does not exist.").format(
+			updates["linked_doctype"], updates["linked_name"]
+		))
+
+	for field, value in updates.items():
+		setattr(state, field, value)
+	state.save(ignore_permissions=True)
+	return _state_payload(state)
+
+
+@frappe.whitelist()
+def search_contacts(mode="whatsapp", q=""):
+	ensure_hub_access()
+	q = (q or "").strip()
+	if mode == "team":
+		filters = {"enabled": 1, "name": ["!=", frappe.session.user]}
+		or_filters = {}
+		if q:
+			or_filters = {"full_name": ["like", f"%{q}%"], "name": ["like", f"%{q}%"]}
+		rows = frappe.get_all(
+			"User",
+			filters=filters,
+			or_filters=or_filters,
+			fields=["name", "full_name"],
+			order_by="full_name asc",
+			limit=20,
+		)
+		return [
+			{"label": row.full_name or row.name, "sublabel": row.name, "user": row.name} for row in rows
+		]
+
+	filters = {"mobile_no": ["is", "set"]}
+	or_filters = {}
+	if q:
+		or_filters = {"customer_name": ["like", f"%{q}%"], "mobile_no": ["like", f"%{q}%"]}
+	rows = frappe.get_all(
+		"Customer",
+		filters=filters,
+		or_filters=or_filters,
+		fields=["name", "customer_name", "mobile_no"],
+		order_by="customer_name asc",
+		limit=20,
+	)
+	results = []
+	for row in rows:
+		phone = normalize_phone(row.mobile_no)
+		if phone:
+			results.append(
+				{
+					"label": row.customer_name or row.name,
+					"sublabel": row.mobile_no,
+					"phone": phone,
+					"linked_doctype": "Customer",
+					"linked_name": row.name,
+				}
+			)
+	return results
+
+
+@frappe.whitelist()
+def get_unread_counts():
+	ensure_hub_access()
+	whatsapp = sum(1 for chat in _whatsapp_chats() if chat["unread_count"] > 0)
+	team = sum(1 for chat in _team_chats() if chat["unread_count"] > 0)
+	return {"whatsapp": whatsapp, "team": team, "total": whatsapp + team}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_typing(mode="whatsapp", key=None):
+	ensure_hub_access()
+	payload = {"mode": mode, "key": key, "user": frappe.session.user}
+	if mode == "team" and key:
+		participants = _team_participants(key)
+		for participant in participants:
+			if participant.user != frappe.session.user:
+				frappe.publish_realtime("wa_hub_typing", payload, user=participant.user)
+	else:
+		frappe.publish_realtime("wa_hub_typing", payload)
+	return {"ok": 1}
+
+
+# ---------------------------------------------------------------------------
+# Realtime forwarding for frappe_whatsapp messages (hooked in hooks.py)
+# ---------------------------------------------------------------------------
+
+def _publish_whatsapp_event(doc):
+	phone = normalize_phone(doc.get("from") if doc.get("type") == "Incoming" else doc.get("to"))
+	payload = {
+		"name": doc.name,
+		"phone": phone,
+		"type": doc.get("type"),
+		"status": doc.get("status") or "",
+		"content_type": doc.get("content_type") or "text",
+		"message": strip_tags(doc.get("message")),
+		"attach": doc.get("attach") or "",
+		"creation": _ts(doc.get("creation")),
+		"message_id": doc.get("message_id") or "",
+		"profile_name": doc.get("profile_name") or "",
+	}
+	try:
+		frappe.publish_realtime("wa_hub_whatsapp_message", payload)
+	except Exception:
+		frappe.log_error("WhatsApp Hub realtime publish failed", frappe.get_traceback())
+
+
+def on_whatsapp_message_insert(doc, method=None):
+	_publish_whatsapp_event(doc)
+
+
+def on_whatsapp_message_update(doc, method=None):
+	_publish_whatsapp_event(doc)

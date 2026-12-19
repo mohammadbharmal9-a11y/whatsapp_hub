@@ -1,0 +1,1095 @@
+// WhatsApp Hub — WhatsApp-like chat UI for ERPNext 16.
+// Shared component used by the full-page Desk Page (/app/whatsapp-hub) and
+// the floating Desk bubble. Backend: whatsapp_hub.api.chat (whitelisted).
+
+(function () {
+	const API = "whatsapp_hub.api.chat.";
+	const EMOJIS = (
+		"😀 😁 😂 🤣 😊 😍 😘 😎 🤩 🥳 😢 😭 😤 😡 👍 👎 👏 🙏 🔥 ❤️ 💔 💯 🎉 ✅ ❌ ⭐ 💡 📌 📎 📞 ✉️ 🏠 🚗 💰 📦 📋 🕐 ✔️ ☕ 🍔 ⚽ 🎂 🌹"
+	).split(" ");
+
+	function esc(value) {
+		return String(value ?? "")
+			.replace(/&/g, "&amp;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;")
+			.replace(/"/g, "&quot;");
+	}
+
+	function initials(name) {
+		const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+		return (parts[0]?.[0] || "") + (parts[1]?.[0] || "");
+	}
+
+	function parseDate(value) {
+		if (!value) return null;
+		const date = new Date(String(value).replace(" ", "T"));
+		return Number.isNaN(date.getTime()) ? null : date;
+	}
+
+	function fmtTime(value) {
+		const date = parseDate(value);
+		if (!date) return "";
+		return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+	}
+
+	function dayLabel(value) {
+		const date = parseDate(value);
+		if (!date) return "";
+		const today = new Date();
+		const yesterday = new Date(today);
+		yesterday.setDate(today.getDate() - 1);
+		const sameDay = (a, b) =>
+			a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+		if (sameDay(date, today)) return __("Today");
+		if (sameDay(date, yesterday)) return __("Yesterday");
+		return date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+	}
+
+	function fileNameFromUrl(url) {
+		try {
+			return decodeURIComponent(String(url || "").split("/").pop() || "file");
+		} catch {
+			return "file";
+		}
+	}
+
+	function apiCall(method, args) {
+		return frappe
+			.call({ method: API + method, args: args || {} })
+			.then((response) => response.message);
+	}
+
+	function tickHtml(status) {
+		const value = String(status || "").toLowerCase();
+		if (value === "failed") return '<span class="wah-tick failed" title="Failed">!</span>';
+		if (value === "read") return '<span class="wah-tick read">✓✓</span>';
+		if (value === "delivered") return '<span class="wah-tick">✓✓</span>';
+		if (value === "success" || value === "sent") return '<span class="wah-tick">✓</span>';
+		return '<span class="wah-tick">🕐</span>';
+	}
+
+	class WAChat {
+		constructor(container, opts) {
+			this.container = container;
+			this.compact = Boolean(opts && opts.compact);
+			this.onUnreadChange = (opts && opts.onUnreadChange) || null;
+			this.mode = "whatsapp";
+			this.filter = "all";
+			this.search = "";
+			this.chats = [];
+			this.activeKey = null;
+			this.conversation = null;
+			this.messages = [];
+			this.templates = null;
+			this.pendingMedia = null;
+			this.typingTimer = null;
+			this.lastTypingSentAt = 0;
+			this._chatReloadTimer = null;
+			this._loadingOlder = false;
+			this._stickBottom = true;
+			this._audioCtx = null;
+		}
+
+		init() {
+			this.buildLayout();
+			this.bindEvents();
+			this.loadChats();
+		}
+
+		buildLayout() {
+			const root = document.createElement("div");
+			root.className = "wah-root " + (this.compact ? "wah-compact" : "wah-full-page");
+			root.innerHTML = `
+				<aside class="wah-sidebar">
+					<div class="wah-sidebar-head">
+						<span class="wah-brand">${this.compact ? "" : esc(__("WhatsApp Hub"))}</span>
+						<span>
+							<button class="wah-icon-btn wah-new-chat" title="${esc(__("New chat"))}">💬+</button>
+						</span>
+					</div>
+					<div class="wah-mode-tabs">
+						<button class="wah-mode-tab active" data-mode="whatsapp">${esc(__("WhatsApp"))}<span class="wah-badge" style="display:none"></span></button>
+						<button class="wah-mode-tab" data-mode="team">${esc(__("Team"))}<span class="wah-badge" style="display:none"></span></button>
+					</div>
+					<div class="wah-search"><input type="search" placeholder="${esc(__("Search or start a new chat"))}" /></div>
+					<div class="wah-filters">
+						<button class="wah-filter-chip active" data-filter="all">${esc(__("All"))}</button>
+						<button class="wah-filter-chip" data-filter="unread">${esc(__("Unread"))}</button>
+						<button class="wah-filter-chip" data-filter="pinned">${esc(__("Pinned"))}</button>
+						<button class="wah-filter-chip" data-filter="starred">${esc(__("Starred"))}</button>
+						<button class="wah-filter-chip" data-filter="archived">${esc(__("Archived"))}</button>
+					</div>
+					<div class="wah-chat-list"><div class="wah-empty">${esc(__("Loading chats…"))}</div></div>
+				</aside>
+				<section class="wah-main">
+					<div class="wah-placeholder">${esc(__("Select a chat to start messaging"))}</div>
+				</section>`;
+			this.container.appendChild(root);
+			this.root = root;
+			this.el = {
+				list: root.querySelector(".wah-chat-list"),
+				main: root.querySelector(".wah-main"),
+				search: root.querySelector(".wah-search input"),
+				tabs: [...root.querySelectorAll(".wah-mode-tab")],
+				filters: [...root.querySelectorAll(".wah-filter-chip")],
+			};
+		}
+
+		bindEvents() {
+			this.el.tabs.forEach((tab) =>
+				tab.addEventListener("click", () => {
+					if (this.mode === tab.dataset.mode) return;
+					this.mode = tab.dataset.mode;
+					this.activeKey = null;
+					this.conversation = null;
+					this.messages = [];
+					this.el.tabs.forEach((other) => other.classList.toggle("active", other === tab));
+					this.renderPlaceholder();
+					this.loadChats();
+				})
+			);
+			this.el.filters.forEach((chip) =>
+				chip.addEventListener("click", () => {
+					this.filter = chip.dataset.filter;
+					this.el.filters.forEach((other) => other.classList.toggle("active", other === chip));
+					this.loadChats();
+				})
+			);
+			let searchTimer = null;
+			this.el.search.addEventListener("input", () => {
+				clearTimeout(searchTimer);
+				searchTimer = setTimeout(() => {
+					this.search = this.el.search.value.trim();
+					this.loadChats();
+				}, 300);
+			});
+			this.root.querySelector(".wah-new-chat").addEventListener("click", () => this.openNewChatDialog());
+		}
+
+		renderPlaceholder() {
+			this.el.main.innerHTML = `<div class="wah-placeholder">${esc(__("Select a chat to start messaging"))}</div>`;
+		}
+
+		async loadChats() {
+			try {
+				this.chats = await apiCall("get_chats", {
+					mode: this.mode,
+					search: this.search,
+					filter: this.filter,
+				});
+			} catch {
+				this.chats = [];
+			}
+			this.renderChats();
+			this.updateBadges();
+			return this.chats;
+		}
+
+		scheduleChatReload() {
+			clearTimeout(this._chatReloadTimer);
+			this._chatReloadTimer = setTimeout(() => this.loadChats(), 250);
+		}
+
+		updateBadges() {
+			const totals = { whatsapp: 0, team: 0 };
+			// Badges reflect the currently loaded (filtered) list for this mode;
+			// the other mode is refreshed by loadUnreadCounts when available.
+			if (this.mode === "whatsapp") {
+				totals.whatsapp = this.chats.filter((chat) => chat.unread_count > 0).length;
+			} else {
+				totals.team = this.chats.filter((chat) => chat.unread_count > 0).length;
+			}
+			this.el.tabs.forEach((tab) => {
+				const badge = tab.querySelector(".wah-badge");
+				const count = totals[tab.dataset.mode] || 0;
+				badge.style.display = count ? "" : "none";
+				badge.textContent = count;
+			});
+			if (this.onUnreadChange) {
+				this.loadUnreadCounts();
+			}
+		}
+
+		async loadUnreadCounts() {
+			try {
+				const counts = await apiCall("get_unread_counts");
+				this.el.tabs.forEach((tab) => {
+					const badge = tab.querySelector(".wah-badge");
+					const count = counts[tab.dataset.mode] || 0;
+					badge.style.display = count ? "" : "none";
+					badge.textContent = count;
+				});
+				if (this.onUnreadChange) this.onUnreadChange(counts.total || 0);
+			} catch {
+				/* no access — bubble hides itself */
+			}
+		}
+
+		renderChats() {
+			if (!this.chats.length) {
+				this.el.list.innerHTML = `<div class="wah-empty">${esc(__("No chats found"))}</div>`;
+				return;
+			}
+			this.el.list.innerHTML = this.chats
+				.map((chat) => {
+					const name = chat.name || chat.title || chat.phone || chat.room || "";
+					const preview = chat.last_outgoing ? `✓ ${chat.last_message || ""}` : chat.last_message || "";
+					const active = chat.key === this.activeKey ? " active" : "";
+					let ticks = "";
+					if (this.mode === "whatsapp" && chat.last_outgoing) ticks = tickHtml(chat.last_status);
+					return `
+					<div class="wah-chat-item${active}" data-key="${esc(chat.key)}">
+						<div class="wah-avatar">${esc(initials(name))}</div>
+						<div class="wah-chat-meta">
+							<div class="wah-chat-name">${chat.is_pinned ? " 📌" : ""}${chat.is_starred ? " ⭐" : ""} ${esc(name)}</div>
+							<div class="wah-chat-preview">${ticks} ${esc(preview)}</div>
+						</div>
+						<div class="wah-chat-side">
+							<div class="wah-chat-time ${chat.unread_count ? "unread" : ""}">${esc(fmtTime(chat.last_time))}</div>
+							${chat.unread_count ? `<span class="wah-unread-badge">${chat.unread_count}</span>` : ""}
+						</div>
+					</div>`;
+				})
+				.join("");
+			this.el.list.querySelectorAll(".wah-chat-item").forEach((item) =>
+				item.addEventListener("click", () => this.openChat(item.dataset.key))
+			);
+		}
+
+		async openChat(key) {
+			this.activeKey = key;
+			this.root.classList.add("chat-open");
+			this.renderChats();
+			if (this.mode === "whatsapp") {
+				await this.loadWhatsappConversation(key);
+			} else {
+				await this.loadTeamConversation(key);
+			}
+		}
+
+		buildConversationShell(headerHtml) {
+			this.el.main.innerHTML = `
+				<div class="wah-main-head">${headerHtml}</div>
+				<div class="wah-messages"></div>
+				<div class="wah-typing"></div>
+				<div class="wah-pending-media" style="display:none"></div>
+				<div class="wah-emoji-panel" style="display:none"></div>
+				<div class="wah-template-banner" style="display:none"></div>
+				<div class="wah-composer">
+					<button class="wah-icon-btn wah-emoji-btn" title="${esc(__("Emoji"))}">😀</button>
+					<button class="wah-icon-btn wah-attach-btn" title="${esc(__("Attach"))}">📎</button>
+					<input type="file" class="wah-file-input" style="display:none" />
+					<textarea rows="1" placeholder="${esc(__("Type a message"))}"></textarea>
+					<button class="wah-send-btn" title="${esc(__("Send"))}" disabled>➤</button>
+				</div>`;
+			this.conv = {
+				head: this.el.main.querySelector(".wah-main-head"),
+				messages: this.el.main.querySelector(".wah-messages"),
+				typing: this.el.main.querySelector(".wah-typing"),
+				pending: this.el.main.querySelector(".wah-pending-media"),
+				emoji: this.el.main.querySelector(".wah-emoji-panel"),
+				banner: this.el.main.querySelector(".wah-template-banner"),
+				composer: this.el.main.querySelector(".wah-composer"),
+				textarea: this.el.main.querySelector(".wah-composer textarea"),
+				sendBtn: this.el.main.querySelector(".wah-send-btn"),
+				attachBtn: this.el.main.querySelector(".wah-attach-btn"),
+				fileInput: this.el.main.querySelector(".wah-file-input"),
+				emojiBtn: this.el.main.querySelector(".wah-emoji-btn"),
+			};
+			this.conv.emoji.innerHTML = EMOJIS.map((emoji) => `<button data-emoji="${emoji}">${emoji}</button>`).join("");
+			this.conv.emoji.querySelectorAll("button").forEach((button) =>
+				button.addEventListener("click", () => {
+					const start = this.conv.textarea.selectionStart || this.conv.textarea.value.length;
+					const value = this.conv.textarea.value;
+					this.conv.textarea.value = value.slice(0, start) + button.dataset.emoji + value.slice(start);
+					this.conv.textarea.focus();
+					this.onComposerInput();
+				})
+			);
+			this.conv.emojiBtn.addEventListener("click", () => {
+				const panel = this.conv.emoji;
+				panel.style.display = panel.style.display === "none" ? "flex" : "none";
+			});
+			this.conv.attachBtn.addEventListener("click", () => this.conv.fileInput.click());
+			this.conv.fileInput.addEventListener("change", () => {
+				const file = this.conv.fileInput.files && this.conv.fileInput.files[0];
+				this.conv.fileInput.value = "";
+				if (file) this.pickFile(file);
+			});
+			this.conv.textarea.addEventListener("input", () => this.onComposerInput());
+			this.conv.textarea.addEventListener("keydown", (event) => {
+				if (event.key === "Enter" && !event.shiftKey) {
+					event.preventDefault();
+					this.sendCurrent();
+				}
+			});
+			this.conv.sendBtn.addEventListener("click", () => this.sendCurrent());
+			this.conv.messages.addEventListener("scroll", () => {
+				const box = this.conv.messages;
+				this._stickBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+				if (box.scrollTop < 40) this.loadOlder();
+			});
+			const back = this.conv.head.querySelector(".wah-back-btn");
+			if (back) back.addEventListener("click", () => this.root.classList.remove("chat-open"));
+			const menuBtn = this.conv.head.querySelector(".wah-menu-btn");
+			if (menuBtn) menuBtn.addEventListener("click", () => this.toggleMenu());
+		}
+
+		onComposerInput() {
+			this.conv.sendBtn.disabled = !this.conv.textarea.value.trim();
+			this.conv.textarea.style.height = "auto";
+			this.conv.textarea.style.height = Math.min(this.conv.textarea.scrollHeight, 110) + "px";
+			const now = Date.now();
+			if (this.activeKey && now - this.lastTypingSentAt > 1800) {
+				this.lastTypingSentAt = now;
+				apiCall("set_typing", { mode: this.mode, key: this.activeKey }).catch(() => {});
+			}
+		}
+
+		scrollMessagesToBottom() {
+			requestAnimationFrame(() => {
+				const box = this.conv && this.conv.messages;
+				if (box) box.scrollTop = box.scrollHeight;
+			});
+		}
+
+		renderMessages() {
+			if (!this.conv) return;
+			const box = this.conv.messages;
+			const wasNearBottom = this._stickBottom;
+			let html = "";
+			let lastDay = "";
+			this.messages.forEach((message) => {
+				const day = dayLabel(message.creation);
+				if (day && day !== lastDay) {
+					html += `<div class="wah-day-sep">${esc(day)}</div>`;
+					lastDay = day;
+				}
+				html += this.bubbleHtml(message);
+			});
+			box.innerHTML = html || `<div class="wah-day-sep">${esc(__("No messages yet"))}</div>`;
+			box.querySelectorAll("img.wah-media-img").forEach((img) =>
+				img.addEventListener("click", () => window.open(img.src, "_blank"))
+			);
+			if (wasNearBottom) this.scrollMessagesToBottom();
+		}
+
+		bubbleHtml(message) {
+			const isWhatsapp = this.mode === "whatsapp";
+			const own = isWhatsapp
+				? Boolean(message.outgoing)
+				: message.sender === frappe.session.user;
+			const time = fmtTime(message.creation);
+			let ticks = "";
+			if (own && isWhatsapp) ticks = tickHtml(message.status);
+			if (own && !isWhatsapp) {
+				const expected = Math.max((message.participant_count || 2) - 1, 1);
+				ticks = `<span class="wah-tick ${(message.seen_count || 0) >= expected ? "read" : ""}">✓✓</span>`;
+			}
+			const mediaType = isWhatsapp ? message.content_type : String(message.message_type || "text").toLowerCase();
+			const fileUrl = isWhatsapp ? message.attach : message.file;
+			let media = "";
+			if (fileUrl && mediaType === "image") {
+				media = `<img class="wah-media-img" src="${esc(fileUrl)}" alt="" />`;
+			} else if (fileUrl && mediaType === "video") {
+				media = `<video class="wah-media-video" src="${esc(fileUrl)}" controls preload="metadata"></video>`;
+			} else if (fileUrl && mediaType === "audio") {
+				media = `<audio src="${esc(fileUrl)}" controls preload="metadata"></audio>`;
+			} else if (fileUrl) {
+				media = `<a class="wah-file-card" href="${esc(fileUrl)}" target="_blank" rel="noopener"><span>📄</span><span>${esc(fileNameFromUrl(fileUrl))}</span></a>`;
+			}
+			const text = message.message || message.content || "";
+			const senderLine =
+				!isWhatsapp && !own && message.participant_count > 2
+					? `<div class="wah-bubble-sender">${esc(message.sender_name || message.sender || "")}</div>`
+					: "";
+			return `
+				<div class="wah-row ${own ? "own" : "other"}">
+					<div class="wah-bubble">
+						${senderLine}
+						${media}
+						${text ? `<div class="wah-bubble-text">${esc(text)}</div>` : ""}
+						<div class="wah-bubble-meta"><span>${esc(time)}</span>${ticks}</div>
+					</div>
+				</div>`;
+		}
+
+		headerButtonsHtml() {
+			return `
+				<button class="wah-icon-btn wah-back-btn" title="${esc(__("Back"))}">←</button>
+				<button class="wah-icon-btn wah-menu-btn" title="${esc(__("Chat actions"))}">⋮</button>`;
+		}
+
+		async loadWhatsappConversation(phone) {
+			let data;
+			try {
+				data = await apiCall("get_whatsapp_conversation", { phone });
+			} catch (error) {
+				frappe.msgprint({ message: esc(error && error.message ? error.message : __("Could not load chat")), indicator: "red" });
+				return;
+			}
+			this.conversation = data;
+			this.messages = data.messages || [];
+			const inWindow = Number(data.in_window || 0);
+			const expires = data.window_expires_at ? fmtTime(data.window_expires_at) : "";
+			this.buildConversationShell(`
+				<div class="wah-avatar">${esc(initials(data.name))}</div>
+				<div class="wah-main-title">
+					<div class="wah-main-name">${esc(data.name || phone)}</div>
+					<div class="wah-main-sub">${esc(phone)}</div>
+				</div>
+				<span class="wah-window-chip ${inWindow ? "" : "expired"}">${inWindow ? esc(__("24h window")) + (expires ? " · " + esc(__("until")) + " " + esc(expires) : "") : esc(__("Window expired"))}</span>
+				${this.headerButtonsHtml()}`);
+			this.renderMessages();
+			this.applyWindowState();
+			this.scrollMessagesToBottom();
+			this.conv.textarea.focus();
+			apiCall("mark_whatsapp_read", { phone }).then(() => this.loadChats()).catch(() => {});
+		}
+
+		async loadTeamConversation(room) {
+			let data;
+			try {
+				data = await apiCall("get_team_conversation", { room });
+			} catch (error) {
+				frappe.msgprint({ message: esc(error && error.message ? error.message : __("Could not load chat")), indicator: "red" });
+				return;
+			}
+			this.conversation = data;
+			this.messages = data.messages || [];
+			const names = (data.participants || []).map((row) => row.full_name || row.user).join(", ");
+			this.buildConversationShell(`
+				<div class="wah-avatar">${esc(initials(data.title))}</div>
+				<div class="wah-main-title">
+					<div class="wah-main-name">${esc(data.title || room)}</div>
+					<div class="wah-main-sub">${esc(names)}</div>
+				</div>
+				${this.headerButtonsHtml()}`);
+			this.renderMessages();
+			this.scrollMessagesToBottom();
+			this.conv.textarea.focus();
+			apiCall("mark_team_read", { room }).then(() => this.loadChats()).catch(() => {});
+		}
+
+		applyWindowState() {
+			if (!this.conv || this.mode !== "whatsapp" || !this.conversation) return;
+			const expired = !Number(this.conversation.in_window || 0);
+			this.conv.banner.style.display = expired ? "flex" : "none";
+			this.conv.composer.style.display = expired ? "none" : "flex";
+			if (expired) {
+				this.conv.banner.innerHTML = `
+					<span>${esc(__("This customer has not messaged in the last 24 hours. Send an approved template message to continue."))}</span>
+					<button class="wah-banner-template">${esc(__("Send template"))}</button>`;
+				this.conv.banner.querySelector(".wah-banner-template").addEventListener("click", () =>
+					this.openTemplateDialog()
+				);
+			}
+		}
+
+		async loadOlder() {
+			if (this._loadingOlder || !this.messages.length || this.messages.length < 50) return;
+			this._loadingOlder = true;
+			const before = this.messages[0].creation;
+			try {
+				const data =
+					this.mode === "whatsapp"
+						? await apiCall("get_whatsapp_conversation", { phone: this.activeKey, before })
+						: await apiCall("get_team_conversation", { room: this.activeKey, before });
+				const older = data.messages || [];
+				if (older.length) {
+					const box = this.conv.messages;
+					const previousHeight = box.scrollHeight;
+					this.messages = older.concat(this.messages);
+					this._stickBottom = false;
+					this.renderMessages();
+					requestAnimationFrame(() => {
+						box.scrollTop = box.scrollHeight - previousHeight + box.scrollTop;
+					});
+				}
+			} catch {
+				/* ignore */
+			} finally {
+				this._loadingOlder = false;
+			}
+		}
+
+		async sendCurrent() {
+			if (this.pendingMedia) {
+				this.sendPendingMedia();
+				return;
+			}
+			const content = this.conv.textarea.value.trim();
+			if (!content || !this.activeKey) return;
+			this.conv.textarea.value = "";
+			this.conv.textarea.style.height = "auto";
+			this.conv.sendBtn.disabled = true;
+			try {
+				const sent =
+					this.mode === "whatsapp"
+						? await apiCall("send_whatsapp_text", { phone: this.activeKey, content })
+						: await apiCall("send_team_message", { room: this.activeKey, content });
+				this.messages.push(sent);
+				this.renderMessages();
+				this.scrollMessagesToBottom();
+				this.beep(660);
+				this.loadChats();
+			} catch (error) {
+				this.conv.textarea.value = content;
+				this.onComposerInput();
+			}
+		}
+
+		async pickFile(file) {
+			try {
+				frappe.show_alert({ message: __("Uploading…"), indicator: "blue" });
+				const uploaded = await this.uploadFile(file);
+				this.pendingMedia = { file_url: uploaded.file_url, file_name: file.name };
+				this.renderPendingMedia();
+			} catch (error) {
+				frappe.msgprint({ message: esc(__("Upload failed")), indicator: "red" });
+			}
+		}
+
+		renderPendingMedia() {
+			const bar = this.conv.pending;
+			bar.style.display = "flex";
+			bar.innerHTML = `
+				<span>📎 ${esc(this.pendingMedia.file_name)}</span>
+				<input class="wah-caption" placeholder="${esc(__("Add a caption (optional)…"))}" />
+				<button class="wah-icon-btn wah-pending-cancel" title="${esc(__("Cancel"))}">✕</button>`;
+			bar.querySelector(".wah-pending-cancel").addEventListener("click", () => {
+				this.pendingMedia = null;
+				bar.style.display = "none";
+			});
+			bar.querySelector(".wah-caption").addEventListener("keydown", (event) => {
+				if (event.key === "Enter") this.sendPendingMedia();
+			});
+			bar.querySelector(".wah-caption").focus();
+			this.conv.sendBtn.disabled = false;
+		}
+
+		async sendPendingMedia() {
+			if (!this.pendingMedia || !this.activeKey) return;
+			const caption = (this.conv.pending.querySelector(".wah-caption") || {}).value || "";
+			try {
+				const sent =
+					this.mode === "whatsapp"
+						? await apiCall("send_whatsapp_media", {
+								phone: this.activeKey,
+								file_url: this.pendingMedia.file_url,
+								caption,
+							})
+						: await apiCall("send_team_message", {
+								room: this.activeKey,
+								content: caption,
+								file_url: this.pendingMedia.file_url,
+								message_type: this.guessTeamMediaType(this.pendingMedia.file_name),
+							});
+				this.pendingMedia = null;
+				this.conv.pending.style.display = "none";
+				this.messages.push(sent);
+				this.renderMessages();
+				this.scrollMessagesToBottom();
+				this.beep(660);
+				this.loadChats();
+			} catch (error) {
+				/* toast handled by frappe.call */
+			}
+		}
+
+		guessTeamMediaType(fileName) {
+			const ext = String(fileName || "").split(".").pop().toLowerCase();
+			if (["png", "jpg", "jpeg", "gif", "webp", "avif", "svg"].includes(ext)) return "Image";
+			if (["mp4", "webm", "mov", "3gp"].includes(ext)) return "Video";
+			if (["mp3", "wav", "ogg", "m4a", "aac", "amr"].includes(ext)) return "Audio";
+			return "Document";
+		}
+
+		uploadFile(file) {
+			return new Promise((resolve, reject) => {
+				const form = new FormData();
+				form.append("file", file);
+				form.append("is_private", 0);
+				const xhr = new XMLHttpRequest();
+				xhr.open("POST", "/api/method/upload_file");
+				xhr.setRequestHeader("X-Frappe-CSRF-Token", window.csrf_token || "");
+				xhr.onload = () => {
+					try {
+						const response = JSON.parse(xhr.responseText);
+						if (response.message && response.message.file_url) resolve(response.message);
+						else reject(new Error("Upload failed"));
+					} catch (error) {
+						reject(error);
+					}
+				};
+				xhr.onerror = () => reject(new Error("Upload failed"));
+				xhr.send(form);
+			});
+		}
+
+		toggleMenu() {
+			const existing = this.conv.head.querySelector(".wah-menu");
+			if (existing) {
+				existing.remove();
+				return;
+			}
+			const state = (this.conversation && this.conversation.state) || {};
+			const items = [
+				{ label: state.is_pinned ? __("Unpin") : __("Pin"), field: "is_pinned", value: state.is_pinned ? 0 : 1 },
+				{ label: state.is_starred ? __("Unstar") : __("Star"), field: "is_starred", value: state.is_starred ? 0 : 1 },
+				{ label: state.is_muted ? __("Unmute") : __("Mute"), field: "is_muted", value: state.is_muted ? 0 : 1 },
+				{ label: state.is_archived ? __("Unarchive") : __("Archive"), field: "is_archived", value: state.is_archived ? 0 : 1 },
+				{ label: __("Assign to…"), action: () => this.openAssignDialog() },
+			];
+			if (this.mode === "whatsapp") {
+				items.push({ label: __("Link customer…"), action: () => this.openLinkDialog() });
+				items.push({ label: __("Send template…"), action: () => this.openTemplateDialog() });
+			}
+			const menu = document.createElement("div");
+			menu.className = "wah-menu";
+			menu.innerHTML = items.map((item, index) => `<button data-index="${index}">${esc(item.label)}</button>`).join("");
+			this.conv.head.appendChild(menu);
+			menu.querySelectorAll("button").forEach((button) =>
+				button.addEventListener("click", async () => {
+					menu.remove();
+					const item = items[Number(button.dataset.index)];
+					if (item.action) item.action();
+					else await this.setState({ [item.field]: item.value });
+				})
+			);
+		}
+
+		async setState(updates) {
+			if (!this.activeKey) return;
+			const args = { mode: this.mode, ...updates };
+			if (this.mode === "whatsapp") args.phone = this.activeKey;
+			else args.room = this.activeKey;
+			try {
+				const state = await apiCall("set_chat_state", args);
+				if (this.conversation) this.conversation.state = state;
+				await this.loadChats();
+			} catch {
+				/* frappe.call already toasted */
+			}
+		}
+
+		async openTemplateDialog() {
+			if (!this.templates) {
+				try {
+					this.templates = await apiCall("get_templates");
+				} catch {
+					this.templates = [];
+				}
+			}
+			const renderParams = (dialog, template) => {
+				const wrap = dialog.$body.find(".wah-template-params");
+				if (!template || !template.param_count) {
+					wrap.html(`<p class="text-muted">${esc(__("This template needs no parameters."))}</p>`);
+					return;
+				}
+				let html = "";
+				for (let index = 0; index < template.param_count; index++) {
+					html += `<label>${esc(__("Parameter"))} ${index + 1}</label><input class="form-control wah-param" data-index="${index}" />`;
+				}
+				wrap.html(html);
+			};
+			const dialog = new frappe.ui.Dialog({
+				title: __("Send WhatsApp template"),
+				fields: [
+					{
+						fieldtype: "HTML",
+						options: `
+							<label>${esc(__("Template"))}</label>
+							<select class="form-control wah-template-select">
+								${this.templates
+									.map(
+										(template) =>
+											`<option value="${esc(template.name)}">${esc(template.template_name)} (${esc(template.language_code || "")})</option>`
+									)
+									.join("")}
+							</select>
+							<div class="wah-template-params" style="margin-top:12px"></div>`,
+					},
+				],
+				primary_action_label: __("Send template"),
+				primary_action: async () => {
+					const selected = this.templates.find(
+						(template) => template.name === dialog.$body.find(".wah-template-select").val()
+					);
+					const parameters = dialog.$body
+						.find(".wah-param")
+						.map((_, input) => input.value)
+						.get();
+					try {
+						const sent = await apiCall("send_whatsapp_template", {
+							phone: this.activeKey,
+							template: selected.name,
+							parameters: JSON.stringify(parameters),
+						});
+						this.messages.push(sent);
+						this.renderMessages();
+						this.scrollMessagesToBottom();
+						this.beep(660);
+						dialog.hide();
+						this.loadChats();
+						this.loadWhatsappConversation(this.activeKey);
+					} catch {
+						/* toast shown */
+					}
+				},
+			});
+			dialog.show();
+			const select = dialog.$body.find(".wah-template-select");
+			renderParams(dialog, this.templates[0]);
+			select.on("change", () =>
+				renderParams(
+					dialog,
+					this.templates.find((template) => template.name === select.val())
+				)
+			);
+		}
+
+		searchDialog({ title, placeholder, mode, onPick, footerHtml }) {
+			const dialog = new frappe.ui.Dialog({
+				title,
+				fields: [
+					{
+						fieldtype: "HTML",
+						options: `
+							<input class="form-control wah-search-input" placeholder="${esc(placeholder || "")}" />
+							<div class="wah-results" style="margin-top:10px; max-height:300px; overflow-y:auto"></div>
+							${footerHtml || ""}`,
+					},
+				],
+			});
+			dialog.show();
+			const input = dialog.$body.find(".wah-search-input");
+			const results = dialog.$body.find(".wah-results");
+			const runSearch = async (value) => {
+				results.html(`<p class="text-muted">${esc(__("Searching…"))}</p>`);
+				try {
+					const rows = await apiCall("search_contacts", { mode, q: value || "" });
+					if (!rows.length) {
+						results.html(`<p class="text-muted">${esc(__("No results"))}</p>`);
+						return;
+					}
+					results.html(
+						rows
+							.map(
+								(row, index) =>
+									`<button class="btn btn-light btn-block text-left wah-result" data-index="${index}" style="margin-bottom:6px">
+										<strong>${esc(row.label)}</strong><br /><small class="text-muted">${esc(row.sublabel || "")}</small>
+									</button>`
+							)
+							.join("")
+					);
+					results.find(".wah-result").on("click", (event) => {
+						const row = rows[Number(event.currentTarget.dataset.index)];
+						dialog.hide();
+						onPick(row);
+					});
+				} catch {
+					results.html(`<p class="text-muted">${esc(__("Search failed"))}</p>`);
+				}
+			};
+			let timer = null;
+			input.on("input", () => {
+				clearTimeout(timer);
+				timer = setTimeout(() => runSearch(input.val()), 300);
+			});
+			runSearch("");
+			input.focus();
+			return dialog;
+		}
+
+		openAssignDialog() {
+			if (!this.activeKey) return;
+			this.searchDialog({
+				title: __("Assign chat to user"),
+				placeholder: __("Search users…"),
+				mode: "team",
+				onPick: (row) => this.setState({ assigned_to: row.user }),
+			});
+		}
+
+		openLinkDialog() {
+			if (!this.activeKey) return;
+			this.searchDialog({
+				title: __("Link to customer"),
+				placeholder: __("Search customers…"),
+				mode: "whatsapp",
+				onPick: (row) =>
+					this.setState({ linked_doctype: row.linked_doctype, linked_name: row.linked_name }),
+			});
+		}
+
+		openNewChatDialog() {
+			if (this.mode === "team") {
+				this.searchDialog({
+					title: __("New team chat"),
+					placeholder: __("Search users…"),
+					mode: "team",
+					footerHtml: `<hr /><button class="btn btn-primary wah-new-group">${esc(__("Create group chat"))}</button>`,
+					onPick: async (row) => {
+						const conversation = await apiCall("open_direct_chat", { other_user: row.user }).catch(() => null);
+						if (conversation) {
+							await this.loadChats();
+							this.openChat(conversation.room);
+						}
+					},
+				});
+				// wire the group button after dialog render (dialog is last .modal): use event delegation once
+				setTimeout(() => {
+					const button = document.querySelector(".wah-new-group");
+					if (button && !button.dataset.wired) {
+						button.dataset.wired = "1";
+						button.addEventListener("click", () => this.openGroupDialog());
+					}
+				}, 50);
+			} else {
+				this.searchDialog({
+					title: __("New WhatsApp chat"),
+					placeholder: __("Search customers…"),
+					mode: "whatsapp",
+					onPick: async (row) => {
+						if (row.linked_doctype) {
+							await apiCall("set_chat_state", {
+								mode: "whatsapp",
+								phone: row.phone,
+								linked_doctype: row.linked_doctype,
+								linked_name: row.linked_name,
+							}).catch(() => {});
+						}
+						await this.loadChats();
+						this.openChat(row.phone);
+					},
+				});
+			}
+		}
+
+		async openGroupDialog() {
+			let users = [];
+			try {
+				users = await apiCall("search_contacts", { mode: "team", q: "" });
+			} catch {
+				users = [];
+			}
+			const dialog = new frappe.ui.Dialog({
+				title: __("Create group chat"),
+				fields: [
+					{
+						fieldtype: "HTML",
+						options: `
+							<label>${esc(__("Group name"))}</label>
+							<input class="form-control wah-group-title" />
+							<label style="margin-top:10px">${esc(__("Participants"))}</label>
+							<div class="wah-group-users" style="max-height:240px;overflow-y:auto">
+								${users
+									.map(
+										(user) =>
+											`<label style="display:block"><input type="checkbox" value="${esc(user.user)}" /> ${esc(user.label)} <small class="text-muted">${esc(user.user)}</small></label>`
+									)
+									.join("")}
+							</div>`,
+					},
+				],
+				primary_action_label: __("Create group"),
+				primary_action: async () => {
+					const title = dialog.$body.find(".wah-group-title").val();
+					const participants = dialog.$body
+						.find(".wah-group-users input:checked")
+						.map((_, input) => input.value)
+						.get();
+					const conversation = await apiCall("create_group_chat", {
+						title,
+						participants: JSON.stringify(participants),
+					}).catch(() => null);
+					if (conversation) {
+						dialog.hide();
+						await this.loadChats();
+						this.openChat(conversation.room);
+					}
+				},
+			});
+			dialog.show();
+		}
+
+		showTyping(data) {
+			if (!this.conv) return;
+			const isCurrent =
+				(data.mode === this.mode && data.key === this.activeKey) ||
+				(data.mode === "team" && data.key === this.activeKey);
+			if (!isCurrent || data.user === frappe.session.user) return;
+			this.conv.typing.textContent = __("typing…");
+			clearTimeout(this.typingTimer);
+			this.typingTimer = setTimeout(() => {
+				if (this.conv) this.conv.typing.textContent = "";
+			}, 2500);
+		}
+
+		handleWhatsappRealtime(data) {
+			if (!data || !data.phone) return;
+			const isActive = this.mode === "whatsapp" && data.phone === this.activeKey;
+			if (isActive) {
+				if (data.type === "Incoming") {
+					this.beep(880);
+					this.loadWhatsappConversation(data.phone);
+				} else {
+					// status/tick update for our own outgoing message
+					const existing = this.messages.find((message) => message.name === data.name);
+					if (existing) {
+						existing.status = data.status;
+						this.renderMessages();
+					} else {
+						this.loadWhatsappConversation(data.phone);
+					}
+				}
+			}
+			this.scheduleChatReload();
+		}
+
+		handleTeamRealtime(payload) {
+			if (!payload || !payload.room) return;
+			const room = payload.room;
+			if (this.mode === "team" && room === this.activeKey && payload.message) {
+				const exists = this.messages.some((message) => message.name === payload.message.name);
+				if (!exists) {
+					this.messages.push(payload.message);
+					this.renderMessages();
+					this.scrollMessagesToBottom();
+				}
+				apiCall("mark_team_read", { room }).catch(() => {});
+			} else if (payload.message && payload.message.sender !== frappe.session.user) {
+				this.beep(880);
+			}
+			this.scheduleChatReload();
+		}
+
+		handleSeen(payload) {
+			if (!payload || payload.room !== this.activeKey || this.mode !== "team") return;
+			this.loadTeamConversation(payload.room).then(() => this.loadChats());
+		}
+
+		beep(frequency) {
+			try {
+				if (!this._audioCtx) {
+					const AudioContext = window.AudioContext || window.webkitAudioContext;
+					if (!AudioContext) return;
+					this._audioCtx = new AudioContext();
+				}
+				const osc = this._audioCtx.createOscillator();
+				const gain = this._audioCtx.createGain();
+				osc.frequency.value = frequency;
+				gain.gain.value = 0.04;
+				osc.connect(gain).connect(this._audioCtx.destination);
+				osc.start();
+				osc.stop(this._audioCtx.currentTime + 0.08);
+			} catch {
+				/* audio unavailable */
+			}
+		}
+	}
+
+	window.WAHub = {
+		_instances: [],
+		_realtimeWired: false,
+		mountChat(container, opts) {
+			const instance = new WAChat(container, opts || {});
+			WAHub._instances.push(instance);
+			WAHub.wireRealtimeOnce();
+			instance.init();
+			return instance;
+		},
+		wireRealtimeOnce() {
+			if (WAHub._realtimeWired || !frappe.realtime || !frappe.realtime.on) return;
+			WAHub._realtimeWired = true;
+			frappe.realtime.on("wa_hub_whatsapp_message", (data) => {
+				WAHub._instances.forEach((instance) => instance.handleWhatsappRealtime(data));
+			});
+			frappe.realtime.on("wa_hub_message", (payload) => {
+				WAHub._instances.forEach((instance) => instance.handleTeamRealtime(payload));
+			});
+			frappe.realtime.on("wa_hub_seen", (payload) => {
+				WAHub._instances.forEach((instance) => instance.handleSeen(payload));
+			});
+			frappe.realtime.on("wa_hub_typing", (payload) => {
+				WAHub._instances.forEach((instance) => instance.showTyping(payload));
+			});
+		},
+	};
+
+	// ---------- Desk bubble ----------
+	function initBubble() {
+		if (document.querySelector(".wah-bubble-btn")) return;
+		if (!frappe.session || frappe.session.user === "Guest") return;
+		if (window.location.pathname.includes("/login")) return;
+
+		const button = document.createElement("button");
+		button.className = "wah-bubble-btn";
+		button.innerHTML = `💬<span class="wah-bubble-badge" style="display:none"></span>`;
+		button.title = __("WhatsApp Hub");
+		button.style.display = "none";
+		document.body.appendChild(button);
+
+		let drawer = null;
+		let chatInstance = null;
+		const badge = button.querySelector(".wah-bubble-badge");
+		const setBadge = (total) => {
+			badge.style.display = total ? "flex" : "none";
+			badge.textContent = total || "";
+		};
+
+		button.addEventListener("click", () => {
+			if (drawer) {
+				drawer.remove();
+				drawer = null;
+				return;
+			}
+			drawer = document.createElement("div");
+			drawer.className = "wah-drawer";
+			drawer.innerHTML = `
+				<div class="wah-drawer-head">
+					<strong>${esc(__("WhatsApp Hub"))}</strong>
+					<span>
+						<button class="wah-open-full" title="${esc(__("Open full page"))}">⛶</button>
+						<button class="wah-close-drawer" title="${esc(__("Close"))}">✕</button>
+					</span>
+				</div>
+				<div class="wah-drawer-body"></div>`;
+			document.body.appendChild(drawer);
+			chatInstance = WAHub.mountChat(drawer.querySelector(".wah-drawer-body"), {
+				compact: true,
+				onUnreadChange: setBadge,
+			});
+			drawer.querySelector(".wah-close-drawer").addEventListener("click", () => {
+				drawer.remove();
+				drawer = null;
+			});
+			drawer.querySelector(".wah-open-full").addEventListener("click", () => {
+				frappe.set_route("whatsapp-hub");
+			});
+		});
+
+		// Show the bubble only for users who actually have hub access.
+		apiCall("get_unread_counts")
+			.then((counts) => {
+				button.style.display = "";
+				setBadge(counts.total || 0);
+				setInterval(() => {
+					apiCall("get_unread_counts")
+						.then((next) => setBadge(next.total || 0))
+						.catch(() => {});
+				}, 60000);
+			})
+			.catch(() => {
+				button.remove();
+			});
+	}
+
+	if (frappe.after_app_ready) {
+		frappe.after_app_ready(initBubble);
+	} else {
+		$(initBubble);
+	}
+})();

@@ -1,0 +1,7 @@
+/* Page-specific tweaks; component styles live in public/css/whatsapp_hub.css */
+.page-content .wah-root.wah-full-page {
+	margin: -10px -15px 0;
+	border-radius: 0;
+	border-left: none;
+	border-right: none;
+}

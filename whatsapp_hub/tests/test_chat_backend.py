@@ -1,0 +1,192 @@
+# Copyright (c) 2026, mohammadbharmal9-a11y and contributors
+# For license information, please see license.txt
+
+from unittest.mock import patch
+
+import frappe
+from frappe.tests import IntegrationTestCase
+
+from frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_message.whatsapp_message import WhatsAppMessage
+from frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates import WhatsAppTemplates
+
+from whatsapp_hub.api import chat as hub_chat
+
+USER1 = "wa-hub-user1@example.com"
+USER2 = "wa-hub-user2@example.com"
+PHONE = "919876543210"
+OLD_PHONE = "919876543211"
+
+
+def _ensure_user(email, full_name):
+	if not frappe.db.exists("User", email):
+		frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": full_name, "enabled": 1}
+		).insert(ignore_permissions=True)
+	user = frappe.get_doc("User", email)
+	if "WhatsApp Hub User" in frappe.get_all("Role", filters={"role_name": "WhatsApp Hub User"}, pluck="name"):
+		user.add_roles("WhatsApp Hub User")
+	return user
+
+
+def _ensure_whatsapp_account():
+	if frappe.db.exists("WhatsApp Account", {"account_name": "WA Hub Test"}):
+		return frappe.db.get_value("WhatsApp Account", {"account_name": "WA Hub Test"}, "name")
+	doc = frappe.get_doc(
+		{
+			"doctype": "WhatsApp Account",
+			"account_name": "WA Hub Test",
+			"url": "https://graph.facebook.com",
+			"version": "v22.0",
+			"phone_id": "1234567890",
+			"token": "test-token",
+			"business_id": "111",
+			"app_id": "222",
+			"webhook_verify_token": "test-verify",
+			"status": "Active",
+			"is_default_incoming": 1,
+			"is_default_outgoing": 1,
+			"allow_auto_read_receipt": 0,
+		}
+	)
+	doc.insert(ignore_permissions=True)
+	return doc.name
+
+
+def _insert_incoming(phone, message, backdate_hours=0):
+	doc = frappe.get_doc(
+		{
+			"doctype": "WhatsApp Message",
+			"type": "Incoming",
+			"from": phone,
+			"message": message,
+			"content_type": "text",
+			"profile_name": "Test Customer",
+			"message_id": f"wamid.incoming.{phone}.{frappe.generate_hash(length=6)}",
+		}
+	)
+	doc.insert(ignore_permissions=True)
+	if backdate_hours:
+		frappe.db.set_value(
+			"WhatsApp Message", doc.name, "creation",
+			frappe.utils.add_to_date(doc.creation, hours=-backdate_hours),
+			update_modified=False,
+		)
+	return doc
+
+
+class TestWhatsAppHubBackend(IntegrationTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		frappe.set_user("Administrator")
+		_ensure_user(USER1, "Hub One")
+		_ensure_user(USER2, "Hub Two")
+		cls.account = _ensure_whatsapp_account()
+		if not frappe.db.exists("Language", "en"):
+			frappe.get_doc(
+				{"doctype": "Language", "language_code": "en", "language_name": "English"}
+			).insert(ignore_permissions=True)
+		if not frappe.db.exists("WhatsApp Templates", {"template_name": "wa_hub_hello_test"}):
+			# Creating a template normally posts it to Meta; mock that out.
+			with patch.object(WhatsAppTemplates, "after_insert", lambda self: None):
+				frappe.get_doc(
+					{
+						"doctype": "WhatsApp Templates",
+						"template_name": "wa_hub_hello_test",
+						"language": "en",
+						"language_code": "en_US",
+						"category": "UTILITY",
+						"status": "Approved",
+						"template": "Hello {{1}}",
+						"sample_values": "World",
+					}
+				).insert(ignore_permissions=True)
+		frappe.db.commit()
+
+	def test_team_direct_chat_flow(self):
+		frappe.set_user(USER1)
+		result = hub_chat.open_direct_chat(USER2)
+		room = result["room"]
+		self.assertEqual(result["room_type"], "Direct")
+
+		sent = hub_chat.send_team_message(room, "Hello from team chat")
+		self.assertEqual(sent["content"], "Hello from team chat")
+
+		frappe.set_user(USER2)
+		chats = hub_chat.get_chats(mode="team")
+		mine = [chat for chat in chats if chat["key"] == room]
+		self.assertTrue(mine)
+		self.assertEqual(mine[0]["unread_count"], 1)
+
+		conversation = hub_chat.get_team_conversation(room)
+		self.assertEqual(len(conversation["messages"]), 1)
+		hub_chat.mark_team_read(room)
+
+		chats = hub_chat.get_chats(mode="team")
+		mine = [chat for chat in chats if chat["key"] == room]
+		self.assertEqual(mine[0]["unread_count"], 0)
+
+	def test_external_incoming_aggregation_and_read(self):
+		frappe.set_user("Administrator")
+		_insert_incoming(PHONE, "Hi from WhatsApp")
+
+		chats = hub_chat.get_chats(mode="whatsapp")
+		match = [chat for chat in chats if chat["phone"] == PHONE]
+		self.assertTrue(match)
+		self.assertEqual(match[0]["name"], "Test Customer")
+		self.assertGreaterEqual(match[0]["unread_count"], 1)
+		self.assertEqual(match[0]["in_window"], 1)
+
+		conversation = hub_chat.get_whatsapp_conversation(PHONE)
+		self.assertEqual(conversation["messages"][-1]["message"], "Hi from WhatsApp")
+		self.assertEqual(conversation["messages"][-1]["outgoing"], 0)
+
+		hub_chat.mark_whatsapp_read(PHONE)
+		chats = hub_chat.get_chats(mode="whatsapp")
+		match = [chat for chat in chats if chat["phone"] == PHONE]
+		self.assertEqual(match[0]["unread_count"], 0)
+
+	def test_send_blocked_outside_window(self):
+		frappe.set_user("Administrator")
+		_insert_incoming(OLD_PHONE, "Old message", backdate_hours=30)
+		with self.assertRaises(frappe.ValidationError):
+			hub_chat.send_whatsapp_text(OLD_PHONE, "Should fail")
+
+	def test_send_text_and_template_delegate(self):
+		frappe.set_user("Administrator")
+
+		def fake_send_outgoing(doc):
+			doc.status = "Success"
+			doc.message_id = f"wamid.test.{frappe.generate_hash(length=4)}"
+
+		with patch.object(WhatsAppMessage, "send_outgoing", fake_send_outgoing):
+			sent = hub_chat.send_whatsapp_text(PHONE, "Hello customer")
+			self.assertEqual(sent["outgoing"], 1)
+			self.assertEqual(sent["status"], "Success")
+			self.assertTrue(sent["message_id"])
+
+			template_name = frappe.db.get_value(
+				"WhatsApp Templates", {"template_name": "wa_hub_hello_test"}, "name"
+			)
+			sent_template = hub_chat.send_whatsapp_template(PHONE, template_name, ["World"])
+			self.assertEqual(sent_template["template"], template_name)
+
+	def test_chat_state_pin_and_assign(self):
+		frappe.set_user("Administrator")
+		_insert_incoming(PHONE, "Message to pin")
+		frappe.set_user(USER1)
+		state = hub_chat.set_chat_state(
+			mode="whatsapp", phone=PHONE, is_pinned=1, assigned_to=USER2
+		)
+		self.assertEqual(state["is_pinned"], 1)
+		self.assertEqual(state["assigned_to"], USER2)
+
+		chats = hub_chat.get_chats(mode="whatsapp", filter="pinned")
+		self.assertTrue(any(chat["phone"] == PHONE for chat in chats))
+
+	def test_templates_listed(self):
+		frappe.set_user("Administrator")
+		templates = hub_chat.get_templates()
+		match = [t for t in templates if t["template_name"] == "wa_hub_hello_test"]
+		self.assertTrue(match)
+		self.assertEqual(match[0]["param_count"], 1)
