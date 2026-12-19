@@ -322,6 +322,56 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		broadcasts = hub_chat.get_whatsapp_broadcasts()
 		self.assertTrue(any(row.broadcast_name == "Test Broadcast" for row in broadcasts))
 
+	def test_team_reactions_seenby_and_reply(self):
+		frappe.set_user(USER1)
+		room = hub_chat.open_direct_chat(USER2)["room"]
+		first = hub_chat.send_team_message(room, "React to me")
+		hub_chat.send_team_message(room, "Replying to you", reply_to=first["name"])
+
+		frappe.set_user(USER2)
+		result = hub_chat.toggle_team_reaction(first["name"], "❤️")
+		self.assertFalse(result["removed"])
+		self.assertEqual(len(result["reactions"]), 1)
+		hub_chat.mark_team_read(room)
+
+		frappe.set_user(USER1)
+		conversation = hub_chat.get_team_conversation(room)
+		by_content = {message["content"]: message for message in conversation["messages"]}
+		seen_msg = by_content["React to me"]
+		reply_msg = by_content["Replying to you"]
+		self.assertEqual(seen_msg["reactions"][0]["emoji"], "❤️")
+		self.assertIn(USER2, seen_msg["seen_by"])
+		self.assertEqual(reply_msg["reply_preview"]["text"], "React to me")
+		self.assertEqual(reply_msg["reply_preview"]["sender_name"], "Hub One")
+
+		# Toggling the same emoji removes the reaction.
+		frappe.set_user(USER2)
+		removed = hub_chat.toggle_team_reaction(first["name"], "❤️")
+		self.assertTrue(removed["removed"])
+		self.assertEqual(removed["reactions"], [])
+
+	def test_whatsapp_reply_preview_and_reaction(self):
+		phone = "919876543240"
+		frappe.set_user("Administrator")
+		incoming = _insert_incoming(phone, "Hello from customer")
+
+		def fake_send_outgoing(doc):
+			doc.status = "Success"
+			doc.message_id = f"wamid.reply.{frappe.generate_hash(length=4)}"
+
+		with patch.object(WhatsAppMessage, "send_outgoing", fake_send_outgoing):
+			sent = hub_chat.send_whatsapp_text(
+				phone, "Thanks for your message", reply_to_message_id=incoming.message_id
+			)
+			reaction = hub_chat.send_whatsapp_reaction(phone, incoming.message_id, "👍")
+		self.assertEqual(reaction["content_type"], "reaction")
+		self.assertEqual(reaction["message"], "👍")
+
+		conversation = hub_chat.get_whatsapp_conversation(phone)
+		outgoing = [m for m in conversation["messages"] if m["outgoing"]]
+		self.assertTrue(outgoing)
+		self.assertEqual(outgoing[0]["reply_preview"]["text"], "Hello from customer")
+
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")
 		templates = hub_chat.get_templates()

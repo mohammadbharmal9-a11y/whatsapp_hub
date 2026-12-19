@@ -184,6 +184,20 @@ _Last updated: 2026-12-19_
       in the same bench by other work — transient, imports fine afterwards;
       prefer one bench per project. See context.md.)
 
+- [x] 2026-12-19 — **Daily-use clone round (all user-selected features)**:
+      voice notes (mic recording → upload → Audio message, team + WhatsApp
+      with explicit `content_type=audio` override), reply quoting (team +
+      WhatsApp, quote preview in bubbles, click-to-scroll), reactions
+      (team toggle API + chips; WhatsApp reaction sends via frappe_whatsapp),
+      seen-by list (tap ✓✓), dark mode (persisted toggle), browser
+      notifications (hidden-tab only, mute-aware, permission on first send),
+      clickable links, per-chat drafts, unread divider, ERPNext profile
+      photos in team lists/headers. **Tests 14/14.** Browser-verified:
+      dark toggle on/off, reply sent once with quote visible immediately
+      (after fixing send-response reply_preview), ❤️ reaction chip rendered,
+      mic button reaches the browser permission prompt (pending in
+      automated tab; grant in real browser to record).
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -230,4 +244,5 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Broadcast/new-chat picker: “No results” for existing WhatsApp contacts with no ERPNext document (browser-verified) | `search_contacts` (WhatsApp mode) only searched Customer/Supplier/Lead/Employee/Contact DocTypes | Also search WhatsApp Message history by profile name/phone and return those chats (labelled `WhatsApp · <phone>`, no linked doc); dedupe by phone. Re-verified in browser: Priya/Old Enquiry found, broadcast sent with correct per-member summary | whatsapp_hub/api/chat.py |
 | 2026-12-19 | Same team-group message appeared twice (user report) | Realtime `wa_hub_message` is published to all participants incl. sender; when the socket echo beat the send HTTP response, the UI appended it from both paths | `upsertMessage()` (merge by message name) on all send/realtime paths + name-dedupe safety net in `renderMessages()`. Browser-verified count = 1 | whatsapp_hub/public/js/whatsapp_hub.js |
 | 2026-12-19 | Scheduler/test import crash `No module named 'project_plus'` (transient) | A separate `project_plus` app was being scaffolded in the same bench by parallel work; imports failed mid-scaffold | Verified `import project_plus` OK after scaffolding finished; restarted server, tests 12/12 again. Do not modify that app; prefer separate benches per project | (external app in same bench — untouched) |
+| 2026-12-19 | Freshly sent reply bubble missing its quote (browser-verified) | `reply_preview` was only built in `get_team_conversation` (reply_map); the send-response serializer and realtime payload had none | Serializer falls back to a direct replied-message lookup when reply_map is absent; re-verified in browser (quote renders immediately on the just-sent reply) | whatsapp_hub/api/chat.py |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

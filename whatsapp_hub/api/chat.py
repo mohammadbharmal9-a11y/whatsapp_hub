@@ -32,6 +32,13 @@ MEDIA_LABELS = {
 	"reaction": "[Reaction]",
 }
 
+PREVIEW_LABELS = {
+	"Image": "[Image]",
+	"Document": "[Document]",
+	"Audio": "[Audio]",
+	"Video": "[Video]",
+}
+
 # SQL expression: digits-only phone from a WhatsApp Message row expression.
 def _clean_phone_sql(expr):
 	return (
@@ -118,6 +125,7 @@ def _state_payload(state):
 		return {
 			"is_pinned": 0, "is_starred": 0, "is_archived": 0, "is_muted": 0,
 			"assigned_to": None, "linked_doctype": None, "linked_name": None,
+			"last_read_at": "",
 		}
 	return {
 		"is_pinned": int(state.get("is_pinned") or 0),
@@ -127,6 +135,7 @@ def _state_payload(state):
 		"assigned_to": state.get("assigned_to"),
 		"linked_doctype": state.get("linked_doctype"),
 		"linked_name": state.get("linked_name"),
+		"last_read_at": _ts(state.get("last_read_at")),
 	}
 
 
@@ -350,7 +359,10 @@ def _whatsapp_chats(search="", filter_name="all"):
 	return chats
 
 
-def _wa_message_dict(row):
+def _wa_message_dict(row, reply_map=None):
+	reply_preview = None
+	if reply_map and row.reply_to_message_id and row.reply_to_message_id in reply_map:
+		reply_preview = reply_map[row.reply_to_message_id]
 	return {
 		"name": row.name,
 		"outgoing": 1 if row.type == "Outgoing" else 0,
@@ -364,6 +376,7 @@ def _wa_message_dict(row):
 		"template": row.template or "",
 		"is_reply": int(row.is_reply or 0),
 		"reply_to_message_id": row.reply_to_message_id or "",
+		"reply_preview": reply_preview,
 	}
 
 
@@ -430,6 +443,14 @@ def get_whatsapp_conversation(phone, limit=50, before=None):
 	state = _get_state_map("WhatsApp").get(phone)
 	profile = rows[-1].profile_name if rows and rows[-1].get("profile_name") else None
 	contact = _contact_map([phone]).get(phone[-10:]) if phone else None
+	reply_map = {
+		row.message_id: {
+			"label": "You" if row.type == "Outgoing" else (row.profile_name or phone),
+			"text": strip_tags(row.message) or MEDIA_LABELS.get(row.content_type or "", "[Message]"),
+		}
+		for row in rows
+		if row.message_id
+	}
 
 	return {
 		"phone": phone,
@@ -437,7 +458,7 @@ def get_whatsapp_conversation(phone, limit=50, before=None):
 		"customer": contact["name"] if contact and contact["doctype"] == "Customer" else None,
 		"contact_doctype": contact["doctype"] if contact else None,
 		"contact_name": contact["name"] if contact else None,
-		"messages": [_wa_message_dict(row) for row in rows],
+		"messages": [_wa_message_dict(row, reply_map) for row in rows],
 		"state": _state_payload(state),
 		**_window_info(phone),
 	}
@@ -473,23 +494,26 @@ def send_whatsapp_text(phone, content, reply_to_message_id=None):
 
 
 @frappe.whitelist()
-def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None):
+def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None, content_type=None):
 	phone = normalize_phone(phone)
 	_ensure_whatsapp_access(phone)
 	if not file_url:
 		frappe.throw(_("Attachment is required."))
 	_check_window(phone)
 
-	content_type = "document"
+	detected_content_type = "document"
 	file_row = frappe.db.get_value("File", {"file_url": file_url}, ["file_name", "mime_type"], as_dict=True)
 	if file_row and file_row.mime_type:
 		mime = file_row.mime_type.split(";")[0].strip().lower()
 		if mime.startswith("image/"):
-			content_type = "image"
+			detected_content_type = "image"
 		elif mime.startswith("video/"):
-			content_type = "video"
+			detected_content_type = "video"
 		elif mime.startswith("audio/"):
-			content_type = "audio"
+			detected_content_type = "audio"
+	# Explicit override wins (e.g. voice notes recorded as .webm must go as audio).
+	if content_type not in ("image", "document", "video", "audio"):
+		content_type = detected_content_type
 
 	doc = _insert_whatsapp_message(
 		{
@@ -526,6 +550,31 @@ def send_whatsapp_template(phone, template, parameters=None):
 			"content_type": "text",
 			"template": template,
 			"body_param": body_param,
+		}
+	)
+	return _wa_message_dict(doc)
+
+
+REACTION_EMOJIS = ("❤️", "👍", "😂", "😮", "😢", "🙏")
+
+
+@frappe.whitelist()
+def send_whatsapp_reaction(phone, message_id, emoji):
+	phone = normalize_phone(phone)
+	_ensure_whatsapp_access(phone)
+	if emoji not in REACTION_EMOJIS:
+		frappe.throw(_("Emoji must be one of {0}.").format(", ".join(REACTION_EMOJIS)))
+	if not message_id:
+		frappe.throw(_("Message to react to is required."))
+	doc = _insert_whatsapp_message(
+		{
+			"type": "Outgoing",
+			"to": phone,
+			"message": emoji,
+			"message_type": "Manual",
+			"content_type": "reaction",
+			"reply_to_message_id": message_id,
+			"is_reply": 1,
 		}
 	)
 	return _wa_message_dict(doc)
@@ -813,6 +862,31 @@ def message_has_permission(doc, user=None, raise_exception=False, **kwargs):
 	return user in participants
 
 
+def reaction_permission_query(user):
+	if _is_system_manager(user):
+		return ""
+	return (
+		f"(`tabWA Hub Message Reaction`.message in "
+		f"(select name from `tabWA Hub Chat Message` where room in "
+		f"(select parent from `tabWA Hub Chat Participant` where user = '{_escape_user(user)}')))"
+	)
+
+
+def reaction_has_permission(doc, user=None, raise_exception=False, **kwargs):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	room = frappe.db.get_value("WA Hub Chat Message", doc.get("message"), "room")
+	if not room:
+		return False
+	participants = frappe.get_all(
+		"WA Hub Chat Participant",
+		filters={"parent": room, "parenttype": "WA Hub Chat Room"},
+		pluck="user",
+	)
+	return user in participants
+
+
 def state_has_permission(doc, user=None, raise_exception=False, **kwargs):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
@@ -830,26 +904,42 @@ def _team_room_title(room_doc, participants):
 	return frappe.db.get_value("User", other, "full_name") or other
 
 
-def _serialize_team_message(row, participants):
-	seen_count = 0
+def _serialize_team_message(row, participants, reactions_map=None, reply_map=None):
+	seen_by = []
 	if participants:
-		seen_count = sum(
-			1
+		seen_by = [
+			participant.user
 			for participant in participants
 			if participant.last_seen_at and get_datetime(participant.last_seen_at) >= get_datetime(row.creation)
+		]
+	reply_preview = (reply_map or {}).get(row.reply_to) if row.reply_to else None
+	if row.reply_to and reply_preview is None:
+		# Send/realtime responses bypass get_team_conversation's reply_map.
+		replied = frappe.db.get_value(
+			"WA Hub Chat Message", row.reply_to, ["sender", "content", "message_type"], as_dict=True
 		)
+		if replied:
+			reply_preview = {
+				"sender_name": frappe.db.get_value("User", replied.sender, "full_name") or replied.sender,
+				"text": (replied.content or "").strip()
+				or PREVIEW_LABELS.get(replied.message_type, "[Message]"),
+			}
 	return {
 		"name": row.name,
 		"room": row.room,
 		"sender": row.sender,
 		"sender_name": frappe.db.get_value("User", row.sender, "full_name") or row.sender,
+		"sender_image": frappe.db.get_value("User", row.sender, "user_image") or "",
 		"message_type": row.message_type,
 		"content": row.content or "",
 		"file": row.file or "",
 		"file_name": frappe.db.get_value("File", {"file_url": row.file}, "file_name") if row.file else "",
 		"reply_to": row.reply_to or "",
+		"reply_preview": reply_preview,
 		"creation": _ts(row.creation),
-		"seen_count": seen_count,
+		"seen_count": len(seen_by),
+		"seen_by": seen_by,
+		"reactions": (reactions_map or {}).get(row.name, []),
 		"participant_count": len(participants or []),
 	}
 
@@ -890,6 +980,11 @@ def _team_chats(search="", filter_name="all"):
 			)
 		state = states.get(room.name) or {}
 		title = _team_room_title(room, participants)
+		image = ""
+		if room.room_type == "Direct":
+			others = [row.user for row in participants if row.user != user]
+			if others:
+				image = frappe.db.get_value("User", others[0], "user_image") or ""
 		chat = {
 			"mode": "team",
 			"key": room.name,
@@ -898,6 +993,7 @@ def _team_chats(search="", filter_name="all"):
 			"title": title,
 			"name": title,
 			"participants": [row.user for row in participants],
+			"image": image,
 			"last_message": room.last_message_preview or "",
 			"last_time": _ts(room.last_message_at),
 			"last_sender": room.last_message_sender or "",
@@ -1012,19 +1108,63 @@ def get_team_conversation(room, limit=50, before=None):
 	rows.reverse()
 	room_doc = frappe.get_doc("WA Hub Chat Room", room)
 	state = _get_state_map("Team").get(room)
+
+	reactions_map = {}
+	reaction_rows = frappe.get_all(
+		"WA Hub Message Reaction",
+		filters={"message": ["in", [row.name for row in rows]]} if rows else {"name": "__none__"},
+		fields=["name", "message", "user", "emoji"],
+		order_by="creation asc",
+	)
+	for reaction in reaction_rows:
+		reactions_map.setdefault(reaction.message, []).append(
+			{"name": reaction.name, "user": reaction.user, "emoji": reaction.emoji}
+		)
+
+	reply_map = {}
+	reply_ids = {row.reply_to for row in rows if row.reply_to}
+	if reply_ids:
+		for replied in frappe.get_all(
+			"WA Hub Chat Message",
+			filters={"name": ["in", list(reply_ids)]},
+			fields=["name", "sender", "content", "message_type"],
+		):
+			reply_map[replied.name] = {
+				"sender_name": frappe.db.get_value("User", replied.sender, "full_name") or replied.sender,
+				"text": (replied.content or "").strip()
+				or PREVIEW_LABELS.get(replied.message_type, "[Message]"),
+			}
+
+	participant_details = []
+	for row in participants:
+		user_row = frappe.db.get_value(
+			"User", row.user, ["full_name", "user_image"], as_dict=True
+		) or {}
+		participant_details.append(
+			{
+				"user": row.user,
+				"full_name": user_row.get("full_name") or row.user,
+				"image": user_row.get("user_image") or "",
+				"is_admin": int(row.is_admin or 0),
+			}
+		)
+
+	others = [row for row in participant_details if row["user"] != frappe.session.user]
+	header_image = ""
+	if room_doc.room_type == "Direct" and others:
+		header_image = others[0].get("image") or ""
+	me = next((row for row in participants if row.user == frappe.session.user), None)
+
 	return {
 		"room": room,
 		"room_type": room_doc.room_type,
 		"title": _team_room_title(room_doc, participants),
-		"participants": [
-			{
-				"user": row.user,
-				"full_name": frappe.db.get_value("User", row.user, "full_name") or row.user,
-				"is_admin": int(row.is_admin or 0),
-			}
-			for row in participants
+		"image": header_image,
+		"my_last_seen_at": _ts(me.last_seen_at) if me else "",
+		"participants": participant_details,
+		"messages": [
+			_serialize_team_message(row, participants, reactions_map, reply_map) for row in rows
 		],
-		"messages": [_serialize_team_message(row, participants) for row in rows],
 		"state": _state_payload(state),
 	}
 
@@ -1046,6 +1186,49 @@ def send_team_message(room, content="", file_url=None, message_type="Text", repl
 	doc.insert(ignore_permissions=True)
 	participants = _team_participants(room)
 	return _serialize_team_message(doc, participants)
+
+
+@frappe.whitelist()
+def toggle_team_reaction(message, emoji):
+	if emoji not in REACTION_EMOJIS:
+		frappe.throw(_("Emoji must be one of {0}.").format(", ".join(REACTION_EMOJIS)))
+	room = frappe.db.get_value("WA Hub Chat Message", message, "room")
+	if not room:
+		frappe.throw(_("Message not found."), frappe.DoesNotExistError)
+	participants = _ensure_room_access(room)
+
+	existing = frappe.db.get_value(
+		"WA Hub Message Reaction",
+		{"message": message, "user": frappe.session.user, "emoji": emoji},
+		"name",
+	)
+	removed = False
+	if existing:
+		frappe.delete_doc("WA Hub Message Reaction", existing, ignore_permissions=True)
+		removed = True
+	else:
+		frappe.get_doc(
+			{
+				"doctype": "WA Hub Message Reaction",
+				"message": message,
+				"user": frappe.session.user,
+				"emoji": emoji,
+			}
+		).insert(ignore_permissions=True)
+
+	reactions = [
+		{"name": row.name, "user": row.user, "emoji": row.emoji}
+		for row in frappe.get_all(
+			"WA Hub Message Reaction",
+			filters={"message": message},
+			fields=["name", "user", "emoji"],
+			order_by="creation asc",
+		)
+	]
+	payload = {"room": room, "message": message, "reactions": reactions}
+	for participant in participants:
+		frappe.publish_realtime("wa_hub_reaction", payload, user=participant.user)
+	return {"message": message, "emoji": emoji, "removed": removed, "reactions": reactions}
 
 
 @frappe.whitelist()

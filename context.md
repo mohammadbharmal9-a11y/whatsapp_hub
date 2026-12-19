@@ -113,6 +113,16 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     (24h-expired or assigned-to-other) recorded; replies stay in the
     individual chats.
 
+13. **Daily-use feature set (added 2026-12-19, user-selected “all of the
+    above”)**: voice-note recording, reply quoting, emoji reactions
+    (team toggle + WhatsApp reaction sends), seen-by list, dark mode,
+    browser notifications (hidden-tab, mute-aware), clickable links,
+    per-chat drafts, unread divider, mute silencing sounds/notifications,
+    ERPNext profile photos for team members. Still impossible via Meta
+    Cloud API (not built): voice/video calls, status/stories, stickers/
+    catalog commerce, true WhatsApp groups (broadcast instead, decision 12),
+    and editing/deleting messages on the customer’s phone.
+
 ## Hard constraints
 
 - Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:

@@ -173,12 +173,14 @@ permission_query_conditions = {
 	"WA Hub Chat Room": "whatsapp_hub.api.chat.room_permission_query",
 	"WA Hub Chat Message": "whatsapp_hub.api.chat.message_permission_query",
 	"WA Hub Chat State": "whatsapp_hub.api.chat.state_permission_query",
+	"WA Hub Message Reaction": "whatsapp_hub.api.chat.reaction_permission_query",
 }
 
 has_permission = {
 	"WA Hub Chat Room": "whatsapp_hub.api.chat.room_has_permission",
 	"WA Hub Chat Message": "whatsapp_hub.api.chat.message_has_permission",
 	"WA Hub Chat State": "whatsapp_hub.api.chat.state_has_permission",
+	"WA Hub Message Reaction": "whatsapp_hub.api.chat.reaction_has_permission",
 }
 
 # Scheduled Tasks
