@@ -96,9 +96,8 @@ _Last updated: 2026-12-19_
 - [x] 2026-12-19 — **GitHub repo created + pushed**:
       https://github.com/mohammadbharmal9-a11y/whatsapp_hub (public, default
       branch `version-16`, commit `ec7758a`). README rewritten with VPS
-      install steps. Local dev server was left running in background, then
-      stopped when that session ended (ports verified free). Restart with
-      `dev-setup/bench-start.sh` (see context.md).
+      install steps. Local dev server runs via `dev-setup/bench-start.sh`
+      (see context.md for start/stop commands).
 
 ### In progress
 

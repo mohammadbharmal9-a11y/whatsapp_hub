@@ -31,9 +31,9 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   + `bench --site <site> install-app whatsapp_hub` (see README.md).
 - Local dev server (WSL bench, site `test.localhost`): http://localhost:8000,
   Administrator/admin — **local dev only, never a production credential**.
-  As of 2026-12-19 it is **stopped** (background session ended, ports free);
-  restart from WSL with `bash "/mnt/d/Opencode Projects/Whatsapp Chat app in ERPNext16/dev-setup/bench-start.sh"`
-  (keeps running while that terminal stays open), or `cd ~/frappe-bench && bench start` inside Ubuntu.
+  Start it from WSL with `bash "/mnt/d/Opencode Projects/Whatsapp Chat app in ERPNext16/dev-setup/bench-start.sh"`
+  (keeps running while that session stays open), or `cd ~/frappe-bench && bench start` inside Ubuntu.
+  Stop with `dev-setup/kill-bench-ports.sh`.
 
 ## Decisions confirmed by user (2026-12-19)
 
