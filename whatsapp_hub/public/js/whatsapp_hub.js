@@ -619,7 +619,8 @@
 				form.append("is_private", 0);
 				const xhr = new XMLHttpRequest();
 				xhr.open("POST", "/api/method/upload_file");
-				xhr.setRequestHeader("X-Frappe-CSRF-Token", window.csrf_token || "");
+				const csrfToken = (window.frappe && frappe.csrf_token) || window.csrf_token || "";
+				xhr.setRequestHeader("X-Frappe-CSRF-Token", csrfToken);
 				xhr.onload = () => {
 					try {
 						const response = JSON.parse(xhr.responseText);

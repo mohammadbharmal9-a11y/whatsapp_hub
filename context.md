@@ -124,6 +124,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
 - Local dev bench (WSL2, built 2026-12-19): Ubuntu 24.04, user `frappe`,
   MariaDB 11.8.10 (utf8mb4, dev root/root on 127.0.0.1 — local only),
   Redis, Python 3.14.11, Node 24.24.0, Yarn 1.22.22, bench 5.32.0.
+- Demo users on the local site: `hub1@example.com` … `hub5@example.com`,
+  password `Hub1234!` (**local dev only**), all with WhatsApp Hub User role;
+  seeded direct messages hub1→hub2/hub3 and group “Demo Team” (hub1+hub4+hub5)
+  via `dev-setup/make-five-users.py`. `Administrator`/`admin` also works locally.
 - Local site setup wizard completed 2026-12-19: Company **X** (abbr X,
   FY 2026-04-01–2027-03-31), country India, currency INR, timezone
   Asia/Kolkata, chart `Standard`; `is_setup_complete=True` (fix script
