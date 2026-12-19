@@ -433,11 +433,17 @@
 			this.messages = data.messages || [];
 			const inWindow = Number(data.in_window || 0);
 			const expires = data.window_expires_at ? fmtTime(data.window_expires_at) : "";
+			const linkedText =
+				data.state && data.state.linked_doctype
+					? ` · ${data.state.linked_doctype}: ${data.state.linked_name || ""}`
+					: data.contact_doctype
+						? ` · ${data.contact_doctype}: ${data.contact_name || ""}`
+						: "";
 			this.buildConversationShell(`
 				<div class="wah-avatar">${esc(initials(data.name))}</div>
 				<div class="wah-main-title">
 					<div class="wah-main-name">${esc(data.name || phone)}</div>
-					<div class="wah-main-sub">${esc(phone)}</div>
+					<div class="wah-main-sub">${esc(phone + linkedText)}</div>
 				</div>
 				<span class="wah-window-chip ${inWindow ? "" : "expired"}">${inWindow ? esc(__("24h window")) + (expires ? " · " + esc(__("until")) + " " + esc(expires) : "") : esc(__("Window expired"))}</span>
 				${this.headerButtonsHtml()}`);
@@ -643,7 +649,7 @@
 				{ label: __("Assign to…"), action: () => this.openAssignDialog() },
 			];
 			if (this.mode === "whatsapp") {
-				items.push({ label: __("Link customer…"), action: () => this.openLinkDialog() });
+				items.push({ label: __("Link contact…"), action: () => this.openLinkDialog() });
 				items.push({ label: __("Send template…"), action: () => this.openTemplateDialog() });
 			}
 			const menu = document.createElement("div");
@@ -816,8 +822,8 @@
 		openLinkDialog() {
 			if (!this.activeKey) return;
 			this.searchDialog({
-				title: __("Link to customer"),
-				placeholder: __("Search customers…"),
+				title: __("Link to contact"),
+				placeholder: __("Search customers, suppliers, employees, leads, contacts…"),
 				mode: "whatsapp",
 				onPick: (row) =>
 					this.setState({ linked_doctype: row.linked_doctype, linked_name: row.linked_name }),
@@ -850,7 +856,7 @@
 			} else {
 				this.searchDialog({
 					title: __("New WhatsApp chat"),
-					placeholder: __("Search customers…"),
+					placeholder: __("Search customers, suppliers, employees, leads, contacts…"),
 					mode: "whatsapp",
 					onPick: async (row) => {
 						if (row.linked_doctype) {
@@ -1020,7 +1026,29 @@
 	};
 
 	// ---------- Desk bubble ----------
+	function injectPwaTags() {
+		try {
+			if (document.querySelector('link[rel="manifest"][data-wa-hub]')) return;
+			const manifest = document.createElement("link");
+			manifest.rel = "manifest";
+			manifest.href = "/assets/whatsapp_hub/images/manifest.webmanifest";
+			manifest.dataset.waHub = "1";
+			document.head.appendChild(manifest);
+			const theme = document.createElement("meta");
+			theme.name = "theme-color";
+			theme.content = "#00a884";
+			document.head.appendChild(theme);
+			const icon = document.createElement("link");
+			icon.rel = "apple-touch-icon";
+			icon.href = "/assets/whatsapp_hub/images/icon-180.png";
+			document.head.appendChild(icon);
+		} catch {
+			/* PWA tags are best-effort */
+		}
+	}
+
 	function initBubble() {
+		injectPwaTags();
 		if (document.querySelector(".wah-bubble-btn")) return;
 		if (!frappe.session || frappe.session.user === "Guest") return;
 		if (window.location.pathname.includes("/login")) return;

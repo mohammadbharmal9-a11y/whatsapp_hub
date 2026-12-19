@@ -76,6 +76,32 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
    committed in the GitHub repo root (the repo *is* this project folder
    pushed) so the VPS/git history carry them.
 
+8. **Contacts beyond Customer (added 2026-12-19, user question)**: WhatsApp
+   contact search/link/label resolution covers **Customer, Supplier, Lead,
+   Employee (cell_number) and Contact** (Contact Phone child table).
+   Linking itself is generic: `linked_doctype`/`linked_name` (Dynamic Link)
+   can point at *any* DocType; search covers the main contact-like DocTypes.
+9. **Privacy / visibility (added 2026-12-19, user requirement — 10+ staff must
+   not read everything)**:
+   - Team chats: participants only — enforced in APIs *and* at DocType layer
+     (`permission_query_conditions` + `has_permission` hooks), so founders'
+     1:1 or founder-only group chats are invisible to other staff in Desk too.
+   - WhatsApp chats (shared pool): **unassigned = visible to all Hub users;
+     once assigned, only the assignee + System Managers** can list/open/send.
+     Assignment is global per phone (latest assignment wins, assignee's own
+     state kept in sync).
+10. **Mobile app path**: no separate codebase yet — v1.1 ships an installable
+    **PWA** (manifest + icons in `public/images/`, "Add to WhatsApp Hub" on
+    Android/desktop home screens, same responsive UI). A native wrapper
+    (Capacitor/Flutter) reusing these APIs + FCM/APNS push is a later phase
+    only if needed; WhatsApp voice/video calling remains impossible via Meta
+    Cloud API regardless of client.
+11. **Database (user question — MariaDB)**: the app uses only Frappe ORM plus
+    standard SQL (MariaDB window functions, 10.2+). Verified end-to-end on
+    MariaDB **11.8.10** (the version ERPNext/Frappe v16 itself requires), so
+    it is compatible with the VPS's ERPNext 16 database as-is. It adds only
+    its own DocType tables; still take a site backup before installing.
+
 ## Hard constraints
 
 - Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:

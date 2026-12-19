@@ -166,6 +166,21 @@ doc_events = {
 	}
 }
 
+# Team rooms/messages are participant-only at the DocType layer too (not just
+# in our APIs), and chat states are visible only to their owner. System
+# Managers are unrestricted. See whatsapp_hub.api.chat permission helpers.
+permission_query_conditions = {
+	"WA Hub Chat Room": "whatsapp_hub.api.chat.room_permission_query",
+	"WA Hub Chat Message": "whatsapp_hub.api.chat.message_permission_query",
+	"WA Hub Chat State": "whatsapp_hub.api.chat.state_permission_query",
+}
+
+has_permission = {
+	"WA Hub Chat Room": "whatsapp_hub.api.chat.room_has_permission",
+	"WA Hub Chat Message": "whatsapp_hub.api.chat.message_has_permission",
+	"WA Hub Chat State": "whatsapp_hub.api.chat.state_has_permission",
+}
+
 # Scheduled Tasks
 # ---------------
 

@@ -6,10 +6,15 @@ App/repo name: **`whatsapp_hub`** (package `whatsapp_hub`), **public** GitHub
 repo. Branch strategy: branch `version-16` (target is ERPNext v16 only).
 
 **Status 2026-12-19:** Phases 0–4 done locally (WSL bench, audit, scaffold,
-backend 6/6 tests pass, UI built + HTTP smoke passed). Phase 5 GitHub done:
-https://github.com/mohammadbharmal9-a11y/whatsapp_hub (`version-16`,
-`ec7758a`). Remaining: user in-browser visual check, then VPS staging install
-+ Meta test round-trip (Phase 5/6), then production site. See `progress.md`.
+backend **9/9 tests pass**, UI built + HTTP smoke passed; company setup on
+the local site completed). Phase 5 GitHub done:
+https://github.com/mohammadbharmal9-a11y/whatsapp_hub (`version-16`).
+v1.1 (user review): multi-doctype contacts (Customer/Supplier/Lead/Employee/
+Contact), WhatsApp pool→assigned-only privacy, DocType-level team-room
+privacy, PWA manifest/icons; demo seed (hub1/hub2) verified over HTTP.
+Remaining: user in-browser visual check, then VPS staging install + Meta
+test round-trip (Phase 5/6), then production site. Native mobile wrapper +
+push notifications remain a later phase (PWA ships now). See `progress.md`.
 Dev environment: **WSL2 Ubuntu 24.04** on the user's Windows PC.
 **Local file rule (user correction, 2026-12-19):** on this device everything
 (docs + code + all required files) lives ONLY in the project folder

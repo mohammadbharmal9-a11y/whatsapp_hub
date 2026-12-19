@@ -128,23 +128,117 @@ def _state_payload(state):
 # WhatsApp (external) chats
 # ---------------------------------------------------------------------------
 
-def _customer_map(phones):
-	"""Map last-10-digits -> (customer_name, customer) for the given phones."""
-	last10s = {phone[-10:] for phone in phones if phone and len(phone) >= 10}
-	if not last10s:
-		return {}
-	conditions = " OR ".join(["mobile_no LIKE %s"] * len(last10s))
-	rows = frappe.db.sql(
-		f"SELECT name, customer_name, mobile_no FROM `tabCustomer` WHERE ({conditions}) LIMIT 1000",
-		tuple(f"%{digits}" for digits in sorted(last10s)),
-		as_dict=True,
+def _wa_assignment_map():
+	"""Global assignment per phone: latest non-empty assigned_to wins.
+
+	Visibility policy (shared inbox): an unassigned WhatsApp chat is visible
+	to every WhatsApp Hub user (the pool). Once assigned, only the assignee
+	(and System Managers) can see/open/send in it.
+	"""
+	rows = frappe.get_all(
+		"WA Hub Chat State",
+		filters={"chat_mode": "WhatsApp", "assigned_to": ["is", "set"]},
+		fields=["phone", "assigned_to", "modified"],
+		order_by="modified desc",
 	)
 	result = {}
 	for row in rows:
-		digits = normalize_phone(row.mobile_no)
-		if digits:
-			result[digits[-10:]] = (row.customer_name, row.name)
+		result.setdefault(row.phone, row.assigned_to)
 	return result
+
+
+def _is_system_manager(user=None):
+	return "System Manager" in frappe.get_roles(user or frappe.session.user)
+
+
+def _can_access_whatsapp(phone):
+	if _is_system_manager():
+		return True
+	assigned = _wa_assignment_map().get(normalize_phone(phone))
+	return not assigned or assigned == frappe.session.user
+
+
+def _ensure_whatsapp_access(phone):
+	ensure_hub_access()
+	if not _can_access_whatsapp(phone):
+		assigned = _wa_assignment_map().get(normalize_phone(phone))
+		frappe.throw(
+			_("This chat is assigned to {0}. Only the assignee can access it.").format(assigned),
+			frappe.PermissionError,
+		)
+
+# Contact-like DocTypes searchable by phone, in priority order:
+# (doctype, label field, mobile field). Employee's mobile field is cell_number.
+CONTACT_SPECS = [
+	("Customer", "customer_name", "mobile_no"),
+	("Supplier", "supplier_name", "mobile_no"),
+	("Lead", "lead_name", "mobile_no"),
+	("Employee", "employee_name", "cell_number"),
+]
+
+
+def _contact_map(phones):
+	"""Map last-10-digits -> {label, doctype, name} for the given phones.
+
+	Checks Customer, Supplier, Lead and Employee mobile fields, then the
+	Contact Phone child table. First match in CONTACT_SPECS order wins.
+	"""
+	result = {}
+	last10s = sorted({phone[-10:] for phone in phones if phone and len(phone) >= 10})
+	if not last10s:
+		return result
+
+	for doctype, label_field, mobile_field in CONTACT_SPECS:
+		conditions = " OR ".join([f"`{mobile_field}` LIKE %s"] * len(last10s))
+		rows = frappe.db.sql(
+			f"SELECT name, `{label_field}` AS label, `{mobile_field}` AS mobile "
+			f"FROM `tab{doctype}` WHERE ({conditions}) LIMIT 500",
+			tuple(f"%{digits}" for digits in last10s),
+			as_dict=True,
+		)
+		for row in rows:
+			digits = normalize_phone(row.mobile)
+			if digits and digits[-10:] not in result:
+				result[digits[-10:]] = {
+					"label": row.label or row.name,
+					"doctype": doctype,
+					"name": row.name,
+				}
+
+	conditions = " OR ".join(["p.phone LIKE %s"] * len(last10s))
+	contact_rows = frappe.db.sql(
+		f"""
+		SELECT c.name AS name, CONCAT(IFNULL(c.first_name, ''), ' ', IFNULL(c.last_name, '')) AS label,
+			p.phone AS mobile
+		FROM `tabContact Phone` p
+		JOIN `tabContact` c ON c.name = p.parent
+		WHERE p.parenttype = 'Contact' AND ({conditions})
+		LIMIT 500
+		""",
+		tuple(f"%{digits}" for digits in last10s),
+		as_dict=True,
+	)
+	for row in contact_rows:
+		digits = normalize_phone(row.mobile)
+		label = (row.label or "").strip() or row.name
+		if digits and digits[-10:] not in result:
+			result[digits[-10:]] = {"label": label, "doctype": "Contact", "name": row.name}
+	return result
+
+
+def _linked_label(state):
+	"""Display label for a state's linked document, if any."""
+	if not state or not state.get("linked_doctype") or not state.get("linked_name"):
+		return None
+	doctype, name = state["linked_doctype"], state["linked_name"]
+	for spec_doctype, label_field, _mobile_field in CONTACT_SPECS:
+		if spec_doctype == doctype:
+			return frappe.db.get_value(doctype, name, label_field) or name
+	if doctype == "Contact":
+		row = frappe.db.get_value("Contact", name, ["first_name", "last_name"], as_dict=True)
+		if row:
+			return (f"{row.first_name or ''} {row.last_name or ''}").strip() or name
+	return name
 
 
 def _whatsapp_chats(search="", filter_name="all"):
@@ -189,20 +283,25 @@ def _whatsapp_chats(search="", filter_name="all"):
 		last_incoming[row.phone_norm] = row.last_incoming_at
 
 	states = _get_state_map("WhatsApp")
-	customers = _customer_map([row.phone_norm for row in rows])
+	contacts = _contact_map([row.phone_norm for row in rows])
+	assignments = _wa_assignment_map()
+	is_manager = _is_system_manager()
 	now = now_datetime()
 	search_text = (search or "").strip().lower()
 	chats = []
 
 	for row in rows:
 		phone = row.phone_norm
+		# Assigned chats are private to the assignee (+ System Managers).
+		if not is_manager and assignments.get(phone) and assignments[phone] != user:
+			continue
 		state = states.get(phone) or {}
 		preview = strip_tags(row.message)
 		if not preview:
 			preview = MEDIA_LABELS.get(row.content_type or "", "[Message]")
 
-		customer = customers.get(phone[-10:]) if phone else None
-		name = row.profile_name or (customer[0] if customer else None) or phone
+		contact = contacts.get(phone[-10:]) if phone else None
+		name = row.profile_name or _linked_label(state) or (contact["label"] if contact else None) or phone
 
 		last_incoming_at = last_incoming.get(phone)
 		window_expires_at = add_to_date(last_incoming_at, hours=24) if last_incoming_at else None
@@ -212,7 +311,9 @@ def _whatsapp_chats(search="", filter_name="all"):
 			"key": phone,
 			"phone": phone,
 			"name": name,
-			"customer": customer[1] if customer else None,
+			"customer": contact["name"] if contact and contact["doctype"] == "Customer" else None,
+			"contact_doctype": contact["doctype"] if contact else None,
+			"contact_name": contact["name"] if contact else None,
 			"last_message": preview,
 			"last_time": _ts(row.creation),
 			"last_outgoing": 1 if row.type == "Outgoing" else 0,
@@ -222,6 +323,7 @@ def _whatsapp_chats(search="", filter_name="all"):
 			"in_window": 1 if window_expires_at and window_expires_at > now else 0,
 			"window_expires_at": _ts(window_expires_at),
 			**_state_payload(state if state else None),
+			"assigned_to": assignments.get(phone) or (state.get("assigned_to") if state else None),
 		}
 
 		if search_text and search_text not in (chat["name"] or "").lower() and search_text not in phone:
@@ -293,8 +395,8 @@ def _check_window(phone):
 
 @frappe.whitelist()
 def get_whatsapp_conversation(phone, limit=50, before=None):
-	ensure_hub_access()
 	phone = normalize_phone(phone)
+	_ensure_whatsapp_access(phone)
 	limit = max(1, min(int(limit or 50), 200))
 
 	params = [phone]
@@ -321,12 +423,14 @@ def get_whatsapp_conversation(phone, limit=50, before=None):
 
 	state = _get_state_map("WhatsApp").get(phone)
 	profile = rows[-1].profile_name if rows and rows[-1].get("profile_name") else None
-	customer = _customer_map([phone]).get(phone[-10:]) if phone else None
+	contact = _contact_map([phone]).get(phone[-10:]) if phone else None
 
 	return {
 		"phone": phone,
-		"name": profile or (customer[0] if customer else None) or phone,
-		"customer": customer[1] if customer else None,
+		"name": profile or _linked_label(state) or (contact["label"] if contact else None) or phone,
+		"customer": contact["name"] if contact and contact["doctype"] == "Customer" else None,
+		"contact_doctype": contact["doctype"] if contact else None,
+		"contact_name": contact["name"] if contact else None,
 		"messages": [_wa_message_dict(row) for row in rows],
 		"state": _state_payload(state),
 		**_window_info(phone),
@@ -341,8 +445,8 @@ def _insert_whatsapp_message(values):
 
 @frappe.whitelist()
 def send_whatsapp_text(phone, content, reply_to_message_id=None):
-	ensure_hub_access()
 	phone = normalize_phone(phone)
+	_ensure_whatsapp_access(phone)
 	content = (content or "").strip()
 	if not content:
 		frappe.throw(_("Message text is required."))
@@ -364,8 +468,8 @@ def send_whatsapp_text(phone, content, reply_to_message_id=None):
 
 @frappe.whitelist()
 def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None):
-	ensure_hub_access()
 	phone = normalize_phone(phone)
+	_ensure_whatsapp_access(phone)
 	if not file_url:
 		frappe.throw(_("Attachment is required."))
 	_check_window(phone)
@@ -398,8 +502,8 @@ def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None):
 
 @frappe.whitelist()
 def send_whatsapp_template(phone, template, parameters=None):
-	ensure_hub_access()
 	phone = normalize_phone(phone)
+	_ensure_whatsapp_access(phone)
 	if not template or not frappe.db.exists("WhatsApp Templates", template):
 		frappe.throw(_("Please select a valid WhatsApp template."))
 
@@ -423,8 +527,8 @@ def send_whatsapp_template(phone, template, parameters=None):
 
 @frappe.whitelist()
 def mark_whatsapp_read(phone):
-	ensure_hub_access()
 	phone = normalize_phone(phone)
+	_ensure_whatsapp_access(phone)
 	state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
 	state.last_read_at = now_datetime()
 	state.save(ignore_permissions=True)
@@ -508,6 +612,71 @@ def _ensure_room_access(room):
 	if frappe.session.user not in [row.user for row in participants] and "System Manager" not in frappe.get_roles():
 		frappe.throw(_("You are not a participant of this chat."), frappe.PermissionError)
 	return participants
+
+
+def _escape_user(user):
+	return (user or "").replace("\\", "\\\\").replace("'", "\\'")
+
+
+def room_permission_query(user):
+	"""Desk list restriction: non-managers only see rooms they participate in."""
+	if _is_system_manager(user):
+		return ""
+	return (
+		f"(`tabWA Hub Chat Room`.name in "
+		f"(select parent from `tabWA Hub Chat Participant` where user = '{_escape_user(user)}'))"
+	)
+
+
+def message_permission_query(user):
+	if _is_system_manager(user):
+		return ""
+	return (
+		f"(`tabWA Hub Chat Message`.room in "
+		f"(select parent from `tabWA Hub Chat Participant` where user = '{_escape_user(user)}'))"
+	)
+
+
+def state_permission_query(user):
+	if _is_system_manager(user):
+		return ""
+	return f"(`tabWA Hub Chat State`.user = '{_escape_user(user)}')"
+
+
+def room_has_permission(doc, user=None, raise_exception=False, **kwargs):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	participants = [row.user for row in getattr(doc, "participants", []) or []]
+	if not participants and doc.get("name"):
+		participants = frappe.get_all(
+			"WA Hub Chat Participant",
+			filters={"parent": doc.name, "parenttype": "WA Hub Chat Room"},
+			pluck="user",
+		)
+	return user in participants
+
+
+def message_has_permission(doc, user=None, raise_exception=False, **kwargs):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	room = doc.get("room") if hasattr(doc, "get") else None
+	if not room:
+		return False
+	participants = frappe.get_all(
+		"WA Hub Chat Participant",
+		filters={"parent": room, "parenttype": "WA Hub Chat Room"},
+		pluck="user",
+	)
+	return user in participants
+
+
+def state_has_permission(doc, user=None, raise_exception=False, **kwargs):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	return doc.get("user") == user
 
 
 def _team_room_title(room_doc, participants):
@@ -773,10 +942,24 @@ def set_chat_state(
 	linked_name=None,
 ):
 	ensure_hub_access()
+	previous_assigned = None
 	if mode == "team":
 		_ensure_room_access(room)
 		state = get_or_create_state(frappe.session.user, "Team", room=room)
 	else:
+		phone = normalize_phone(phone)
+		previous_assigned = _wa_assignment_map().get(phone)
+		if (
+			previous_assigned
+			and previous_assigned != frappe.session.user
+			and not _is_system_manager()
+		):
+			frappe.throw(
+				_("This chat is assigned to {0}. Only the assignee can change it.").format(
+					previous_assigned
+				),
+				frappe.PermissionError,
+			)
 		state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
 
 	def _to_int(value):
@@ -809,7 +992,26 @@ def set_chat_state(
 	for field, value in updates.items():
 		setattr(state, field, value)
 	state.save(ignore_permissions=True)
-	return _state_payload(state)
+
+	# Keep the assignee's own state in sync so visibility checks and lists
+	# (which read the global assignment map / own state) stay consistent.
+	if mode != "team" and "assigned_to" in updates:
+		new_assignee = updates.get("assigned_to")
+		if previous_assigned and previous_assigned != new_assignee:
+			prev_key = state_key("WhatsApp", previous_assigned, phone=phone)
+			if frappe.db.exists("WA Hub Chat State", prev_key):
+				prev_state = frappe.get_doc("WA Hub Chat State", prev_key)
+				prev_state.assigned_to = None
+				prev_state.save(ignore_permissions=True)
+		if new_assignee and new_assignee != frappe.session.user:
+			assignee_state = get_or_create_state(new_assignee, "WhatsApp", phone=phone)
+			assignee_state.assigned_to = new_assignee
+			assignee_state.save(ignore_permissions=True)
+
+	payload = _state_payload(state)
+	if mode != "team" and "assigned_to" in updates:
+		payload["assigned_to"] = updates.get("assigned_to")
+	return payload
 
 
 @frappe.whitelist()
@@ -833,32 +1035,64 @@ def search_contacts(mode="whatsapp", q=""):
 			{"label": row.full_name or row.name, "sublabel": row.name, "user": row.name} for row in rows
 		]
 
-	filters = {"mobile_no": ["is", "set"]}
-	or_filters = {}
-	if q:
-		or_filters = {"customer_name": ["like", f"%{q}%"], "mobile_no": ["like", f"%{q}%"]}
-	rows = frappe.get_all(
-		"Customer",
-		filters=filters,
-		or_filters=or_filters,
-		fields=["name", "customer_name", "mobile_no"],
-		order_by="customer_name asc",
-		limit=20,
-	)
 	results = []
-	for row in rows:
-		phone = normalize_phone(row.mobile_no)
-		if phone:
+	seen = set()
+
+	def _add(label, sublabel, phone_raw, doctype, name):
+		phone = normalize_phone(phone_raw)
+		key = (doctype, name)
+		if phone and key not in seen:
+			seen.add(key)
 			results.append(
 				{
-					"label": row.customer_name or row.name,
-					"sublabel": row.mobile_no,
+					"label": label or name,
+					"sublabel": f"{doctype} · {sublabel or phone}",
 					"phone": phone,
-					"linked_doctype": "Customer",
-					"linked_name": row.name,
+					"linked_doctype": doctype,
+					"linked_name": name,
+					"contact_doctype": doctype,
 				}
 			)
-	return results
+
+	for doctype, label_field, mobile_field in CONTACT_SPECS:
+		filters = {mobile_field: ["is", "set"]}
+		or_filters = {}
+		if q:
+			or_filters = {
+				label_field: ["like", f"%{q}%"],
+				mobile_field: ["like", f"%{q}%"],
+			}
+		for row in frappe.get_all(
+			doctype,
+			filters=filters,
+			or_filters=or_filters,
+			fields=["name", label_field, mobile_field],
+			order_by=f"{label_field} asc",
+			limit=10,
+		):
+			_add(row.get(label_field) or row.name, row.get(mobile_field), row.get(mobile_field), doctype, row.name)
+
+	# Contact phone numbers live in the Contact Phone child table.
+	if q:
+		contact_rows = frappe.db.sql(
+			"""
+			SELECT c.name AS name,
+				CONCAT(IFNULL(c.first_name, ''), ' ', IFNULL(c.last_name, '')) AS label,
+				p.phone AS mobile
+			FROM `tabContact Phone` p
+			JOIN `tabContact` c ON c.name = p.parent
+			WHERE p.parenttype = 'Contact'
+				AND (p.phone LIKE %s OR c.first_name LIKE %s OR c.last_name LIKE %s)
+			LIMIT 10
+			""",
+			(f"%{q}%", f"%{q}%", f"%{q}%"),
+			as_dict=True,
+		)
+		for row in contact_rows:
+			_add((row.label or "").strip() or row.name, row.mobile, row.mobile, "Contact", row.name)
+
+	results.sort(key=lambda item: item["label"].lower())
+	return results[:30]
 
 
 @frappe.whitelist()
@@ -878,6 +1112,8 @@ def set_typing(mode="whatsapp", key=None):
 		for participant in participants:
 			if participant.user != frappe.session.user:
 				frappe.publish_realtime("wa_hub_typing", payload, user=participant.user)
+	elif key and not _can_access_whatsapp(key):
+		return {"ok": 0}
 	else:
 		frappe.publish_realtime("wa_hub_typing", payload)
 	return {"ok": 1}

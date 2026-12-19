@@ -53,3 +53,10 @@ jspm_packages/
 
 # Aider AI Chat
 .aider*
+
+# Local smoke/verify session artifacts (never commit)
+dev-setup/*cookies*
+dev-setup/smoke-login.json
+dev-setup/verify-*-login.json
+dev-setup/getpage-out.txt
+dev-setup/desk-out.html

@@ -13,6 +13,7 @@ from whatsapp_hub.api import chat as hub_chat
 
 USER1 = "wa-hub-user1@example.com"
 USER2 = "wa-hub-user2@example.com"
+USER3 = "wa-hub-user3@example.com"
 PHONE = "919876543210"
 OLD_PHONE = "919876543211"
 
@@ -81,6 +82,7 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		frappe.set_user("Administrator")
 		_ensure_user(USER1, "Hub One")
 		_ensure_user(USER2, "Hub Two")
+		_ensure_user(USER3, "Hub Three Outsider")
 		cls.account = _ensure_whatsapp_account()
 		if not frappe.db.exists("Language", "en"):
 			frappe.get_doc(
@@ -181,8 +183,61 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		self.assertEqual(state["is_pinned"], 1)
 		self.assertEqual(state["assigned_to"], USER2)
 
-		chats = hub_chat.get_chats(mode="whatsapp", filter="pinned")
-		self.assertTrue(any(chat["phone"] == PHONE for chat in chats))
+		# After assignment the chat is private to the assignee (+ managers):
+		# the assigner loses access, the assignee keeps it.
+		phones = [chat["phone"] for chat in hub_chat.get_chats(mode="whatsapp")]
+		self.assertNotIn(PHONE, phones)
+		with self.assertRaises(frappe.PermissionError):
+			hub_chat.get_whatsapp_conversation(PHONE)
+
+		frappe.set_user(USER2)
+		phones = [chat["phone"] for chat in hub_chat.get_chats(mode="whatsapp")]
+		self.assertIn(PHONE, phones)
+		conversation = hub_chat.get_whatsapp_conversation(PHONE)
+		self.assertEqual(conversation["messages"][-1]["message"], "Message to pin")
+
+	def test_whatsapp_visibility_pool_and_manager(self):
+		phone = "919876543212"
+		frappe.set_user("Administrator")
+		_insert_incoming(phone, "Pool message")
+
+		# Unassigned chats are visible to the whole hub pool.
+		frappe.set_user(USER3)
+		self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+		hub_chat.set_chat_state(mode="whatsapp", phone=phone, assigned_to=USER1)
+
+		# A different hub user can no longer see it; assignee + manager can.
+		frappe.set_user(USER2)
+		self.assertFalse(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+		frappe.set_user(USER1)
+		self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+		frappe.set_user("Administrator")
+		self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+
+	def test_search_contacts_finds_lead(self):
+		frappe.set_user("Administrator")
+		if not frappe.db.exists("Lead", {"mobile_no": "919000000001"}):
+			frappe.get_doc(
+				{"doctype": "Lead", "lead_name": "Demo Lead Person", "mobile_no": "919000000001"}
+			).insert(ignore_permissions=True)
+		results = hub_chat.search_contacts(mode="whatsapp", q="Demo Lead Person")
+		match = [row for row in results if row.get("linked_doctype") == "Lead"]
+		self.assertTrue(match)
+		self.assertEqual(match[0]["phone"], "919000000001")
+		contact = hub_chat._contact_map(["919000000001"]).get("9000000001")
+		self.assertEqual(contact["doctype"], "Lead")
+
+	def test_team_room_not_visible_to_outsider(self):
+		frappe.set_user(USER1)
+		room = hub_chat.open_direct_chat(USER2)["room"]
+
+		frappe.set_user(USER3)
+		rooms = [row.name for row in frappe.get_list("WA Hub Chat Room", fields=["name"])]
+		self.assertNotIn(room, rooms)
+
+		frappe.set_user(USER2)
+		rooms = [row.name for row in frappe.get_list("WA Hub Chat Room", fields=["name"])]
+		self.assertIn(room, rooms)
 
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")

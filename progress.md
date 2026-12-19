@@ -110,6 +110,25 @@ _Last updated: 2026-12-19_
       `Standard`). Result: company created,
       `is_setup_complete=True`. Script: `dev-setup/fix-setup-wizard.py`.
 
+- [x] 2026-12-19 — **v1.1 hardening from user review**: (a) WhatsApp contact
+      search/link/labels extended beyond Customer to Supplier, Lead, Employee
+      and Contact; (b) WhatsApp assignment privacy — unassigned chats are a
+      shared pool, assigned chats visible only to assignee + System Managers
+      (list/open/send/mark-read/state/typing enforced); (c) team rooms/messages
+      restricted at DocType layer via `permission_query_conditions` +
+      `has_permission` (founders' chats invisible to other staff in Desk
+      lists too); (d) PWA manifest + icons (192/512/180,
+      `dev-setup/make-pwa-icons.py`), injected by the bubble script.
+      **Tests now 9/9 pass** (added visibility pool/manager, Lead search,
+      outsider room-list tests).
+- [x] 2026-12-19 — **Demo seed + HTTP verification**: `dev-setup/seed-demo.py`
+      created hub1@example.com / hub2@example.com (password `Hub1234!`,
+      LOCAL ONLY), Priya Sharma WhatsApp chat assigned to hub2, an expired-
+      window pool chat, and a private hub1→hub2 team message.
+      `dev-setup/verify-demo.ps1` confirmed: hub1 cannot see/open Priya's
+      chat (absent from list, HTTP 403 `assigned`) but sees the pool chat;
+      hub2 sees Priya's chat + team chat + unread counts (all HTTP 200).
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -150,3 +169,4 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Smoke test: PowerShell `Invoke-RestMethod` login POST timed out, never reached access log | .NET HTTP client hangs against Werkzeug dev server in this setup | Rewrote smoke test with `curl.exe` + cookie jar + JSON login body; login and all APIs then returned 200 | dev-setup/smoke-test.ps1 |
 | 2026-12-19 | `getpage?name=whatsapp-hub` HTTP 500 FileNotFoundError `page/whatsapp_hub` | Page folder/files used hyphenated name `whatsapp-hub`, but Frappe `load_assets()` uses `scrub(name)` = `whatsapp_hub` (underscores) | Renamed page folder + files to `whatsapp_hub.*` (Page doc/route stays `whatsapp-hub`); also removed stale hyphen folder from bench copy | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/* |
 | 2026-12-19 | ERPNext setup wizard: `AttributeError: 'NoneType' object has no attribute 'replace'` at `stage_fixtures` (`country.replace`) while setting up company on local site | Browser submit had no `country` (region step values missing); first attempt marked frappe stage complete with System Settings.country empty, so retries skip the frappe stage and `set_missing_values()` overwrites ERPNext task args with empty country | Pre-seed System Settings (India/INR/Asia/Kolkata), reset Installed Application setup flags, re-run `setup_complete` with full args via bench-env python from site dir; company X created, setup complete | dev-setup/fix-setup-wizard.py |
+| 2026-12-19 | Design gap (user review): every WhatsApp Hub user could read every WhatsApp conversation; contact search/link only knew Customer; team rooms readable via generic Desk DocType APIs by non-participants | v1 visibility was per-user presentation state only, with no conversation-level privacy | Pool→assigned-only visibility for WhatsApp chats (global assignment, assignee-state sync, enforced in list/open/send/read/state/typing); multi-doctype contact search/labels (Customer/Supplier/Lead/Employee/Contact); DocType permission_query_conditions + has_permission for rooms/messages/states. Verified by 3 new tests + HTTP seed/verify script | whatsapp_hub/api/chat.py, hooks.py, tests/test_chat_backend.py, dev-setup/seed-demo.py, verify-demo.ps1 |
