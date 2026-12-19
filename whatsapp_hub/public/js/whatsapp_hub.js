@@ -360,7 +360,12 @@
 			const wasNearBottom = this._stickBottom;
 			let html = "";
 			let lastDay = "";
+			const seenNames = new Set();
 			this.messages.forEach((message) => {
+				if (message.name) {
+					if (seenNames.has(message.name)) return;
+					seenNames.add(message.name);
+				}
 				const day = dayLabel(message.creation);
 				if (day && day !== lastDay) {
 					html += `<div class="wah-day-sep">${esc(day)}</div>`;
@@ -520,6 +525,18 @@
 			}
 		}
 
+		upsertMessage(message) {
+			// The realtime echo of your own message can arrive before the
+			// send HTTP response; dedupe by message name so it renders once.
+			if (!message || !message.name) {
+				this.messages.push(message);
+				return;
+			}
+			const index = this.messages.findIndex((existing) => existing.name === message.name);
+			if (index >= 0) this.messages[index] = { ...this.messages[index], ...message };
+			else this.messages.push(message);
+		}
+
 		async sendCurrent() {
 			if (this.pendingMedia) {
 				this.sendPendingMedia();
@@ -535,7 +552,7 @@
 					this.mode === "whatsapp"
 						? await apiCall("send_whatsapp_text", { phone: this.activeKey, content })
 						: await apiCall("send_team_message", { room: this.activeKey, content });
-				this.messages.push(sent);
+				this.upsertMessage(sent);
 				this.renderMessages();
 				this.scrollMessagesToBottom();
 				this.beep(660);
@@ -594,7 +611,7 @@
 							});
 				this.pendingMedia = null;
 				this.conv.pending.style.display = "none";
-				this.messages.push(sent);
+				this.upsertMessage(sent);
 				this.renderMessages();
 				this.scrollMessagesToBottom();
 				this.beep(660);
@@ -734,7 +751,7 @@
 							template: selected.name,
 							parameters: JSON.stringify(parameters),
 						});
-						this.messages.push(sent);
+						this.upsertMessage(sent);
 						this.renderMessages();
 						this.scrollMessagesToBottom();
 						this.beep(660);
@@ -1100,12 +1117,9 @@
 			if (!payload || !payload.room) return;
 			const room = payload.room;
 			if (this.mode === "team" && room === this.activeKey && payload.message) {
-				const exists = this.messages.some((message) => message.name === payload.message.name);
-				if (!exists) {
-					this.messages.push(payload.message);
-					this.renderMessages();
-					this.scrollMessagesToBottom();
-				}
+				this.upsertMessage(payload.message);
+				this.renderMessages();
+				this.scrollMessagesToBottom();
 				apiCall("mark_team_read", { room }).catch(() => {});
 			} else if (payload.message && payload.message.sender !== frappe.session.user) {
 				this.beep(880);

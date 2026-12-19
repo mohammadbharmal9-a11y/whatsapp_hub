@@ -133,6 +133,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
 - Local dev bench (WSL2, built 2026-12-19): Ubuntu 24.04, user `frappe`,
   MariaDB 11.8.10 (utf8mb4, dev root/root on 127.0.0.1 — local only),
   Redis, Python 3.14.11, Node 24.24.0, Yarn 1.22.22, bench 5.32.0.
+- The same WSL bench also contains a separate `project_plus` app (other
+  work, created 2026-12-19, in `sites/apps.txt` but **not installed on this
+  site**) — do not modify/remove it; concurrent scaffolding there caused one
+  transient scheduler import crash. Prefer a separate bench per project.
 - Demo users on the local site: `hub1@example.com` … `hub5@example.com`,
   password `Hub1234!` (**local dev only**), all with WhatsApp Hub User role;
   seeded direct messages hub1→hub2/hub3 and group “Demo Team” (hub1+hub4+hub5)

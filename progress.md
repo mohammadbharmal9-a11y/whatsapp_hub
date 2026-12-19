@@ -173,6 +173,17 @@ _Last updated: 2026-12-19_
       completed with correct summary: Sent 0/2, Skipped 1 (24h expired),
       Failed 1 (assigned to hub2) with per-member reasons. Tests still 12/12.
 
+- [x] 2026-12-19 — **Fixed duplicate group messages (user report)**:
+      realtime echo of your own message could arrive before the send HTTP
+      response, and both paths appended it. All insert paths now use
+      `upsertMessage()` (dedupe/merge by message name) and `renderMessages()`
+      dedupes by name as a safety net. Browser-verified: sent
+      “Duplicate check A1B2” in Browser Test Group → exactly 1 bubble.
+      (Same window: scheduler crashed once with `No module named
+      'project_plus'` while a separate `project_plus` app was being scaffolded
+      in the same bench by other work — transient, imports fine afterwards;
+      prefer one bench per project. See context.md.)
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -217,4 +228,6 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | File upload from browser/curl failed `CSRFTokenError: Invalid Request` (HTTP 400) | JS used `window.csrf_token`, which only exists on website/generator pages; Desk exposes `frappe.csrf_token` in page HTML (no csrf cookie in v16) | JS now reads `(frappe.csrf_token || window.csrf_token)`; verify script extracts token from Desk HTML; upload then 200 and file flow verified end-to-end | whatsapp_hub/public/js/whatsapp_hub.js, dev-setup/verify-five-users.ps1 |
 | 2026-12-19 | Team “Create group chat” appeared to do nothing (user report) | Group button wired with `document.querySelector`+`setTimeout` (hidden dialogs persist in DOM, first match wins) and opened a second dialog over the still-open first — stacked/invisible | Wire scoped via `dialog.$body.find(...)` like other dialogs, hide first dialog before opening the group dialog; same pattern for new broadcast button; add name/participant validation. Backend group creation was always fine (seeded Demo Team group) | whatsapp_hub/public/js/whatsapp_hub.js |
 | 2026-12-19 | Broadcast/new-chat picker: “No results” for existing WhatsApp contacts with no ERPNext document (browser-verified) | `search_contacts` (WhatsApp mode) only searched Customer/Supplier/Lead/Employee/Contact DocTypes | Also search WhatsApp Message history by profile name/phone and return those chats (labelled `WhatsApp · <phone>`, no linked doc); dedupe by phone. Re-verified in browser: Priya/Old Enquiry found, broadcast sent with correct per-member summary | whatsapp_hub/api/chat.py |
+| 2026-12-19 | Same team-group message appeared twice (user report) | Realtime `wa_hub_message` is published to all participants incl. sender; when the socket echo beat the send HTTP response, the UI appended it from both paths | `upsertMessage()` (merge by message name) on all send/realtime paths + name-dedupe safety net in `renderMessages()`. Browser-verified count = 1 | whatsapp_hub/public/js/whatsapp_hub.js |
+| 2026-12-19 | Scheduler/test import crash `No module named 'project_plus'` (transient) | A separate `project_plus` app was being scaffolded in the same bench by parallel work; imports failed mid-scaffold | Verified `import project_plus` OK after scaffolding finished; restarted server, tests 12/12 again. Do not modify that app; prefer separate benches per project | (external app in same bench — untouched) |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |
