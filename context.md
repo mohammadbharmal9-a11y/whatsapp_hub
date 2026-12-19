@@ -24,9 +24,13 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   not an exact WhatsApp clone.
 - Local workspace: `D:\Opencode Projects\Whatsapp Chat app in ERPNext16`
   (currently empty — no code yet, not a git repo yet).
-- Deployment route: this project will live in a new GitHub repo owned by the
-  user; the VPS will install it with `bench get-app <repo>` +
-  `bench --site <site> install-app <app>`.
+- Deployment route: **done locally** — public GitHub repo
+  https://github.com/mohammadbharmal9-a11y/whatsapp_hub (default branch
+  `version-16`, first commit `ec7758a`, 2026-12-19). The VPS installs it with
+  `bench get-app https://github.com/mohammadbharmal9-a11y/whatsapp_hub --branch version-16`
+  + `bench --site <site> install-app whatsapp_hub` (see README.md).
+- Local dev server (WSL bench, site `test.localhost`): http://localhost:8000,
+  Administrator/admin — **local dev only, never a production credential**.
 
 ## Decisions confirmed by user (2026-12-19)
 

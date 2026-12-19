@@ -5,7 +5,7 @@ in these three documents and kept updated at all times.**
 
 _Last updated: 2026-12-19_
 
-## Status: BUILDING — Phase 0 in progress (WSL2 bench setup); app scaffold next
+## Status: v1 BUILT + TESTED LOCALLY + PUSHED TO GITHUB — awaiting VPS details for staging install; user browser visual check of UI pending
 
 ### Done
 
@@ -86,14 +86,24 @@ _Last updated: 2026-12-19_
       (`public/js/whatsapp_hub.js`), CSS (`public/css/whatsapp_hub.css`),
       full Page `/app/whatsapp-hub`, Desk bubble with unread badge;
       `bench build --app whatsapp_hub` succeeds, Page doc created by migrate.
-      Live browser smoke test in progress (bench start on localhost:8000).
+- [x] 2026-12-19 — **HTTP smoke test passed** (dev server on
+      http://localhost:8000, site `test.localhost`, Administrator login):
+      Desk shell 200 includes hub JS+CSS; `getpage?name=whatsapp-hub` 200
+      returns page script/style/roles; `get_unread_counts`, `get_chats`
+      (both modes), `get_templates` all 200. Script:
+      `dev-setup/smoke-test.ps1`. Not yet verified: actual in-browser
+      rendering/interaction (needs user's eyes on the page) and live Meta send.
+- [x] 2026-12-19 — **GitHub repo created + pushed**:
+      https://github.com/mohammadbharmal9-a11y/whatsapp_hub (public, default
+      branch `version-16`, commit `ec7758a`). README rewritten with VPS
+      install steps. Local dev server left running in background.
 
 ### In progress
 
-- [ ] Live smoke test of UI (login, page load, bubble, API calls) via bench server.
-- [ ] `git init` in project folder, create public GitHub repo
-      `mohammadbharmal9-a11y/whatsapp_hub`, first push.
-- [ ] Phase 0 items still needed from VPS: site name, `frappe_whatsapp` branch.
+- [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
+      (Administrator/admin — LOCAL DEV ONLY) and report any JS console errors.
+- [ ] VPS install (needs from user): site name, `frappe_whatsapp` branch on VPS,
+      confirm staging site. Then README commands + Meta test round-trip.
 
 ### Errors encountered
 
@@ -124,3 +134,6 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Tests: `State Key is required` on WA Hub Chat State insert | `autoname: field:state_key` runs before `validate()` computes the key | Autoname `hash`; `state_key` stays a unique field computed in `validate()` | wa_hub_chat_state.json/.py |
 | 2026-12-19 | Tests: `limit_page_length` deprecation warning (v16) | Parameter deprecated in v16 QB layer | Replaced with `limit=` | whatsapp_hub/api/chat.py |
 | 2026-12-19 | `bench start` exited immediately: redis_cache/queue `bind: Address already in use` | Redis instances started manually during site creation still held bench ports 13000/11000; Honcho kills all processes when its Redis exits | Kill manual Redis on 13000/11000 (`dev-setup/kill-manual-redis.sh`), let `bench start` spawn its own | dev-setup/kill-manual-redis.sh |
+| 2026-12-19 | Smoke test: all site routes 404 (`/login`, APIs) while static assets worked | Server started before `bench use test.localhost`; site config cached at worker start, `localhost` host matched no site | `bench use test.localhost` (serve_default_site) + restart `bench start`; use script files for WSL shell (PowerShell expands `$HOME`) | dev-setup/set-default-site.sh, bench-start.sh |
+| 2026-12-19 | Smoke test: PowerShell `Invoke-RestMethod` login POST timed out, never reached access log | .NET HTTP client hangs against Werkzeug dev server in this setup | Rewrote smoke test with `curl.exe` + cookie jar + JSON login body; login and all APIs then returned 200 | dev-setup/smoke-test.ps1 |
+| 2026-12-19 | `getpage?name=whatsapp-hub` HTTP 500 FileNotFoundError `page/whatsapp_hub` | Page folder/files used hyphenated name `whatsapp-hub`, but Frappe `load_assets()` uses `scrub(name)` = `whatsapp_hub` (underscores) | Renamed page folder + files to `whatsapp_hub.*` (Page doc/route stays `whatsapp-hub`); also removed stale hyphen folder from bench copy | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/* |
