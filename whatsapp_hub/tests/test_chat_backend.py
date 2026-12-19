@@ -174,11 +174,12 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 			self.assertEqual(sent_template["template"], template_name)
 
 	def test_chat_state_pin_and_assign(self):
+		phone = "919876543220"  # dedicated number (seed data owns PHONE)
 		frappe.set_user("Administrator")
-		_insert_incoming(PHONE, "Message to pin")
+		_insert_incoming(phone, "Message to pin")
 		frappe.set_user(USER1)
 		state = hub_chat.set_chat_state(
-			mode="whatsapp", phone=PHONE, is_pinned=1, assigned_to=USER2
+			mode="whatsapp", phone=phone, is_pinned=1, assigned_to=USER2
 		)
 		self.assertEqual(state["is_pinned"], 1)
 		self.assertEqual(state["assigned_to"], USER2)
@@ -186,14 +187,14 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		# After assignment the chat is private to the assignee (+ managers):
 		# the assigner loses access, the assignee keeps it.
 		phones = [chat["phone"] for chat in hub_chat.get_chats(mode="whatsapp")]
-		self.assertNotIn(PHONE, phones)
+		self.assertNotIn(phone, phones)
 		with self.assertRaises(frappe.PermissionError):
-			hub_chat.get_whatsapp_conversation(PHONE)
+			hub_chat.get_whatsapp_conversation(phone)
 
 		frappe.set_user(USER2)
 		phones = [chat["phone"] for chat in hub_chat.get_chats(mode="whatsapp")]
-		self.assertIn(PHONE, phones)
-		conversation = hub_chat.get_whatsapp_conversation(PHONE)
+		self.assertIn(phone, phones)
+		conversation = hub_chat.get_whatsapp_conversation(phone)
 		self.assertEqual(conversation["messages"][-1]["message"], "Message to pin")
 
 	def test_whatsapp_visibility_pool_and_manager(self):
@@ -238,6 +239,37 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		frappe.set_user(USER2)
 		rooms = [row.name for row in frappe.get_list("WA Hub Chat Room", fields=["name"])]
 		self.assertIn(room, rooms)
+
+	def test_state_key_reused_on_second_action(self):
+		# Regression: get_or_create_state looked up by doc name after autoname
+		# changed to hash, so a second action (mark-read after pin) tried to
+		# insert a duplicate state_key ("State Key must be unique").
+		phone = "919876543221"  # dedicated number (seed data owns PHONE)
+		frappe.set_user("Administrator")
+		_insert_incoming(phone, "State reuse check")
+		frappe.set_user(USER1)
+		hub_chat.set_chat_state(mode="whatsapp", phone=phone, is_pinned=1)
+		hub_chat.mark_whatsapp_read(phone)  # used to throw unique error
+		hub_chat.set_chat_state(mode="whatsapp", phone=phone, is_starred=1)
+
+		states = frappe.get_all(
+			"WA Hub Chat State",
+			filters={"user": USER1, "chat_mode": "WhatsApp", "phone": phone},
+			fields=["name", "is_pinned", "is_starred"],
+		)
+		self.assertEqual(len(states), 1)
+		self.assertEqual(states[0].is_pinned, 1)
+		self.assertEqual(states[0].is_starred, 1)
+
+		room = hub_chat.open_direct_chat(USER2)["room"]
+		hub_chat.set_chat_state(mode="team", room=room, is_pinned=1)
+		hub_chat.mark_team_read(room)  # used to throw unique error
+		team_states = frappe.get_all(
+			"WA Hub Chat State",
+			filters={"user": USER1, "chat_mode": "Team", "room": room},
+			fields=["name"],
+		)
+		self.assertEqual(len(team_states), 1)
 
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")

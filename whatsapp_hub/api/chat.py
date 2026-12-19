@@ -75,11 +75,17 @@ def state_key(chat_mode, user, phone=None, room=None):
 	return "|".join(part for part in [chat_mode, user, phone or room] if part)
 
 
+def _find_state_name(key):
+	"""Doc name for a state_key (names are hashes; never look up by name)."""
+	return frappe.db.get_value("WA Hub Chat State", {"state_key": key}, "name")
+
+
 def get_or_create_state(user, chat_mode, phone=None, room=None):
 	ensure_hub_access()
 	key = state_key(chat_mode, user, phone=phone, room=room)
-	if frappe.db.exists("WA Hub Chat State", key):
-		return frappe.get_doc("WA Hub Chat State", key)
+	existing_name = _find_state_name(key)
+	if existing_name:
+		return frappe.get_doc("WA Hub Chat State", existing_name)
 
 	doc = frappe.get_doc(
 		{
@@ -999,8 +1005,9 @@ def set_chat_state(
 		new_assignee = updates.get("assigned_to")
 		if previous_assigned and previous_assigned != new_assignee:
 			prev_key = state_key("WhatsApp", previous_assigned, phone=phone)
-			if frappe.db.exists("WA Hub Chat State", prev_key):
-				prev_state = frappe.get_doc("WA Hub Chat State", prev_key)
+			prev_name = _find_state_name(prev_key)
+			if prev_name:
+				prev_state = frappe.get_doc("WA Hub Chat State", prev_name)
 				prev_state.assigned_to = None
 				prev_state.save(ignore_permissions=True)
 		if new_assignee and new_assignee != frappe.session.user:

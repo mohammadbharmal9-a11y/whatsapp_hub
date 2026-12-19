@@ -129,6 +129,14 @@ _Last updated: 2026-12-19_
       chat (absent from list, HTTP 403 `assigned`) but sees the pool chat;
       hub2 sees Priya's chat + team chat + unread counts (all HTTP 200).
 
+- [x] 2026-12-19 — **Fixed user-found `State Key must be unique` error**:
+      `get_or_create_state` looked up existing rows by document name, but
+      names are hashes (autoname changed from `field:state_key`), so the
+      second action on a chat tried to insert a duplicate `state_key`.
+      Now lookup is by the `state_key` field (`_find_state_name`), the field
+      is no longer `reqd` (computed in `validate()`), and a regression test
+      (pin → mark-read → star, WhatsApp + Team) proves reuse. **Tests 10/10.**
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -170,3 +178,4 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | `getpage?name=whatsapp-hub` HTTP 500 FileNotFoundError `page/whatsapp_hub` | Page folder/files used hyphenated name `whatsapp-hub`, but Frappe `load_assets()` uses `scrub(name)` = `whatsapp_hub` (underscores) | Renamed page folder + files to `whatsapp_hub.*` (Page doc/route stays `whatsapp-hub`); also removed stale hyphen folder from bench copy | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/* |
 | 2026-12-19 | ERPNext setup wizard: `AttributeError: 'NoneType' object has no attribute 'replace'` at `stage_fixtures` (`country.replace`) while setting up company on local site | Browser submit had no `country` (region step values missing); first attempt marked frappe stage complete with System Settings.country empty, so retries skip the frappe stage and `set_missing_values()` overwrites ERPNext task args with empty country | Pre-seed System Settings (India/INR/Asia/Kolkata), reset Installed Application setup flags, re-run `setup_complete` with full args via bench-env python from site dir; company X created, setup complete | dev-setup/fix-setup-wizard.py |
 | 2026-12-19 | Design gap (user review): every WhatsApp Hub user could read every WhatsApp conversation; contact search/link only knew Customer; team rooms readable via generic Desk DocType APIs by non-participants | v1 visibility was per-user presentation state only, with no conversation-level privacy | Pool→assigned-only visibility for WhatsApp chats (global assignment, assignee-state sync, enforced in list/open/send/read/state/typing); multi-doctype contact search/labels (Customer/Supplier/Lead/Employee/Contact); DocType permission_query_conditions + has_permission for rooms/messages/states. Verified by 3 new tests + HTTP seed/verify script | whatsapp_hub/api/chat.py, hooks.py, tests/test_chat_backend.py, dev-setup/seed-demo.py, verify-demo.ps1 |
+| 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

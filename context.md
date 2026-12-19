@@ -89,7 +89,9 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
    - WhatsApp chats (shared pool): **unassigned = visible to all Hub users;
      once assigned, only the assignee + System Managers** can list/open/send.
      Assignment is global per phone (latest assignment wins, assignee's own
-     state kept in sync).
+     state kept in sync). Internally each user's state row is keyed by an
+     auto-computed unique `state_key` (`Mode|user|phone-or-room`, set in
+     `validate()`, never entered by users) guaranteeing one row per user/chat.
 10. **Mobile app path**: no separate codebase yet — v1.1 ships an installable
     **PWA** (manifest + icons in `public/images/`, "Add to WhatsApp Hub" on
     Android/desktop home screens, same responsive UI). A native wrapper
