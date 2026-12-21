@@ -123,6 +123,13 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     catalog commerce, true WhatsApp groups (broadcast instead, decision 12),
     and editing/deleting messages on the customer’s phone.
 
+14. **Production-only deployment (user decision, 2026-12-21)**: the VPS has a
+    single production site (no staging). Install must be reversible cleanly:
+    backup-first scripts in `deploy/` (install/update/rollback/uninstall),
+    git-based updates, and Frappe module-scoped uninstall that drops only Hub
+    tables/Page/role after exporting Hub data. Proven locally end-to-end
+    (uninstall → reinstall → 14/14 tests) before any VPS touch.
+
 ## Hard constraints
 
 - Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:

@@ -101,7 +101,7 @@ after_install = "whatsapp_hub.install.after_install"
 # Uninstallation
 # ------------
 
-# before_uninstall = "whatsapp_hub.uninstall.before_uninstall"
+before_uninstall = "whatsapp_hub.uninstall.before_uninstall"
 # after_uninstall = "whatsapp_hub.uninstall.after_uninstall"
 
 # Integration Setup
