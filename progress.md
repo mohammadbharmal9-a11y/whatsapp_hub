@@ -210,12 +210,18 @@ _Last updated: 2026-12-19_
       “clicks do nothing” confusion was an occluded/hidden tab swallowing
       real mouse input while programmatic clicks worked.
 
+- [x] 2026-12-21 — **User accepted local build** (“seems ok to me right now”)
+      after using the daily-use feature set. Next step agreed: **VPS staging
+      install** (not production), then Meta test round-trip, then production.
+
 ### In progress
 
-- [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
-      (Administrator/admin — LOCAL DEV ONLY) and report any JS console errors.
-- [ ] VPS install (needs from user): site name, `frappe_whatsapp` branch on VPS,
-      confirm staging site. Then README commands + Meta test round-trip.
+- [ ] VPS staging install — needs from user: (1) SSH access method/user for the
+      Ubuntu 24.04 VPS, (2) bench path + site name(s) (`bench --site <site>
+      list-apps` output), (3) `frappe_whatsapp` branch on the VPS (`git -C
+      apps/frappe_whatsapp branch --show-current`), (4) whether a staging site
+      exists or we create one, (5) confirm the live WhatsApp number/webhook is
+      already working through `frappe_whatsapp` there.
 
 ### Errors encountered
 
@@ -224,9 +230,12 @@ _Last updated: 2026-12-19_
 
 ### Next actions
 
-1. Finish live UI smoke test; fix any page-asset/classic-page loading issues in v16.
-2. `git init` in the project folder, commit, create public GitHub repo
-   `mohammadbharmal9-a11y/whatsapp_hub` (branch `version-16`), first push.
+1. **VPS staging install** (after pre-flight info above): site backup →
+   `bench get-app https://github.com/mohammadbharmal9-a11y/whatsapp_hub --branch version-16`
+   → `bench --site <staging> install-app whatsapp_hub` → `migrate` →
+   `bench build --app whatsapp_hub` → `clear-cache`/`restart` → grant
+   `WhatsApp Hub User` role to test staff → Meta test-number round-trip.
+2. Only after staging passes: install on the production site the same way.
 3. README with VPS install steps (`bench get-app ... --branch version-16`).
 4. On VPS: staging site first → `bench get-app` + `install-app whatsapp_hub`
    → Meta test round-trip → production site.
