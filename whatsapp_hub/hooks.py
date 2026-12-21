@@ -34,8 +34,8 @@ required_apps = ["frappe_whatsapp"]
 # ------------------
 
 # include js, css files in header of desk.html
-app_include_css = "/assets/whatsapp_hub/css/whatsapp_hub.css"
-app_include_js = "/assets/whatsapp_hub/js/whatsapp_hub.js"
+app_include_css = "whatsapp_hub.bundle.css"
+app_include_js = "whatsapp_hub.bundle.js"
 
 # include js, css files in header of web template
 # web_include_css = "/assets/whatsapp_hub/css/whatsapp_hub.css"

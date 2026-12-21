@@ -198,6 +198,18 @@ _Last updated: 2026-12-19_
       mic button reaches the browser permission prompt (pending in
       automated tab; grant in real browser to record).
 
+- [x] 2026-12-21 — **Asset cache fix (the “still same bugs as Administrator”
+      root cause)**: our JS/CSS were served unversioned with
+      `Cache-Control: max-age=43200, public` (12h), so long-open tabs kept
+      pre-fix code indefinitely. Renamed to Frappe bundle convention
+      (`whatsapp_hub.bundle.js/css`) so the bundler emits hashed URLs
+      (`whatsapp_hub.bundle.DGA22Z64.js` verified in Desk HTML) — browsers
+      now fetch updates automatically. Re-verified **as Administrator** in a
+      visible browser tab: Team → Create group chat opens, group created
+      (“Admin Test Group”), sent message renders exactly once. Note: earlier
+      “clicks do nothing” confusion was an occluded/hidden tab swallowing
+      real mouse input while programmatic clicks worked.
+
 ### In progress
 
 - [ ] User visual check: open http://localhost:8000/app/whatsapp-hub
@@ -245,4 +257,5 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Same team-group message appeared twice (user report) | Realtime `wa_hub_message` is published to all participants incl. sender; when the socket echo beat the send HTTP response, the UI appended it from both paths | `upsertMessage()` (merge by message name) on all send/realtime paths + name-dedupe safety net in `renderMessages()`. Browser-verified count = 1 | whatsapp_hub/public/js/whatsapp_hub.js |
 | 2026-12-19 | Scheduler/test import crash `No module named 'project_plus'` (transient) | A separate `project_plus` app was being scaffolded in the same bench by parallel work; imports failed mid-scaffold | Verified `import project_plus` OK after scaffolding finished; restarted server, tests 12/12 again. Do not modify that app; prefer separate benches per project | (external app in same bench — untouched) |
 | 2026-12-19 | Freshly sent reply bubble missing its quote (browser-verified) | `reply_preview` was only built in `get_team_conversation` (reply_map); the send-response serializer and realtime payload had none | Serializer falls back to a direct replied-message lookup when reply_map is absent; re-verified in browser (quote renders immediately on the just-sent reply) | whatsapp_hub/api/chat.py |
+| 2026-12-21 | “Administrator still has old bugs” (groups/duplicate) despite fixes | Unversioned `/assets/whatsapp_hub/...` URLs served with 12h public cache; long-open tabs never re-fetched fixed JS | Ship `*.bundle.js/css` (hooks use bundle names) → hashed dist URLs auto-invalidate; verified as Administrator (group created, single bubble). One-time Ctrl+Shift+R still needed for already-cached tabs | whatsapp_hub/public/js/whatsapp_hub.bundle.js, css/whatsapp_hub.bundle.css, hooks.py |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

@@ -27,10 +27,10 @@ Write-Host ("login response (first 200): " + $loginText.Substring(0, [Math]::Min
 
 Write-Host "== desk page shell (logged in) =="
 $desk = CurlCheck "GET /app/whatsapp-hub" "$base/app/whatsapp-hub" "whatsapp_hub"
-Write-Host ("desk shell includes hub js: " + $desk.Contains("whatsapp_hub/js/whatsapp_hub.js") + ", css: " + $desk.Contains("whatsapp_hub/css/whatsapp_hub.css"))
+Write-Host ("desk shell includes hub bundle js: " + $desk.Contains("whatsapp_hub.bundle") + ", hashed js asset: " + ($desk -match 'whatsapp_hub/dist/js/whatsapp_hub\.bundle\.[^\"]+\.js'))
 
 Write-Host "== assets + getpage =="
-CurlCheck "app_include js" "$base/assets/whatsapp_hub/js/whatsapp_hub.js" "WAHub"
+CurlCheck "bundled asset js (hashed)" "$base/assets/whatsapp_hub/dist/js/whatsapp_hub.bundle.js" "WAHub"
 CurlCheck "getpage whatsapp-hub" "$base/api/method/frappe.desk.desk_page.getpage?name=whatsapp-hub" "WAHub.mountChat"
 
 Write-Host "== api calls (logged in) =="
