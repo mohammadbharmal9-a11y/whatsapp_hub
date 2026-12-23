@@ -130,6 +130,13 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     tables/Page/role after exporting Hub data. Proven locally end-to-end
     (uninstall → reinstall → 14/14 tests) before any VPS touch.
 
+15. **Search (added 2026-12-23)**: two WhatsApp-style searches — (a) sidebar:
+    ≥2 chars filters chats *and* shows a highlighted **Messages** section
+    (`search_messages`, privacy-aware like the chat list); clicking a result
+    opens that chat and scrolls/flashes to the message. (b) in-conversation:
+    🔍 header button opens a search bar with live highlights, match counter,
+    ↑/↓/Enter navigation. Server-side only over messages the user may read.
+
 ## Hard constraints
 
 - Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:

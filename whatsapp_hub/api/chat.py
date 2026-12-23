@@ -1027,6 +1027,124 @@ def get_chats(mode="whatsapp", search="", filter="all"):
 
 
 @frappe.whitelist()
+def search_messages(q="", mode="whatsapp", limit=30):
+	"""WhatsApp-style global message search (chat list search box).
+
+	Respects the same privacy as the chat list: assigned WhatsApp chats are
+	only visible to assignee + managers; team rooms only to participants.
+	"""
+	ensure_hub_access()
+	q = (q or "").strip()
+	if len(q) < 2:
+		return []
+	limit = max(1, min(int(limit or 30), 100))
+	like = f"%{q}%"
+
+	if mode == "team":
+		room_names = frappe.get_all(
+			"WA Hub Chat Participant",
+			filters={"user": frappe.session.user},
+			pluck="parent",
+		)
+		if not room_names and not _is_system_manager():
+			return []
+		filters = {"content": ["like", like]}
+		if not _is_system_manager():
+			filters["room"] = ["in", room_names]
+		rows = frappe.get_all(
+			"WA Hub Chat Message",
+			filters=filters,
+			fields=["name", "room", "sender", "content", "message_type", "creation"],
+			order_by="creation desc",
+			limit=limit,
+		)
+		rooms = {}
+		if rows:
+			for room_doc in frappe.get_all(
+				"WA Hub Chat Room",
+				filters={"name": ["in", sorted({row.room for row in rows})]},
+				fields=["name", "room_type", "title"],
+			):
+				participants = _team_participants(room_doc.name)
+				rooms[room_doc.name] = {
+					"title": _team_room_title(room_doc, participants),
+					"image": "",
+					"participants": [row.user for row in participants],
+				}
+				if room_doc.room_type == "Direct":
+					others = [p["user"] for p in participants if p.user != frappe.session.user]
+					if others:
+						rooms[room_doc.name]["image"] = (
+							frappe.db.get_value("User", others[0], "user_image") or ""
+						)
+		results = []
+		for row in rows:
+			info = rooms.get(row.room) or {}
+			results.append(
+				{
+					"mode": "team",
+					"key": row.room,
+					"room": row.room,
+					"name": info.get("title") or row.room,
+					"title": info.get("title") or row.room,
+					"image": info.get("image") or "",
+					"message_name": row.name,
+					"message_id": "",
+					"sender": row.sender,
+					"sender_name": frappe.db.get_value("User", row.sender, "full_name") or row.sender,
+					"text": strip_tags(row.content),
+					"creation": _ts(row.creation),
+					"type": "Incoming" if row.sender != frappe.session.user else "Outgoing",
+				}
+			)
+		return results
+
+	# WhatsApp mode: search message bodies, then drop chats the user can't access.
+	rows = frappe.db.sql(
+		f"""
+		SELECT m.name, m.type, m.`to`, m.`from`, m.message, m.content_type,
+			m.creation, m.message_id, m.profile_name,
+			{_PHONE_KEY} AS phone_norm
+		FROM `tabWhatsApp Message` m
+		WHERE m.message LIKE %s
+		ORDER BY m.creation DESC
+		LIMIT %s
+		""",
+		(like, limit * 3),
+		as_dict=True,
+	)
+	assignments = _wa_assignment_map()
+	is_manager = _is_system_manager()
+	contacts = _contact_map([row.phone_norm for row in rows])
+	results = []
+	for row in rows:
+		phone = row.phone_norm
+		if not is_manager and assignments.get(phone) and assignments[phone] != frappe.session.user:
+			continue
+		contact = contacts.get(phone[-10:]) if phone else None
+		name = row.profile_name or (contact["label"] if contact else None) or phone
+		results.append(
+			{
+				"mode": "whatsapp",
+				"key": phone,
+				"phone": phone,
+				"name": name,
+				"title": name,
+				"image": "",
+				"message_name": row.name,
+				"message_id": row.message_id or "",
+				"text": strip_tags(row.message) or MEDIA_LABELS.get(row.content_type or "", "[Message]"),
+				"creation": _ts(row.creation),
+				"type": row.type,
+				"outgoing": 1 if row.type == "Outgoing" else 0,
+			}
+		)
+		if len(results) >= limit:
+			break
+	return results
+
+
+@frappe.whitelist()
 def open_direct_chat(other_user):
 	ensure_hub_access()
 	if not other_user or other_user == frappe.session.user:

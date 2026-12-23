@@ -226,6 +226,19 @@ _Last updated: 2026-12-19_
       Caught+fixed locally: role-delete LinkExistsError aborting uninstall,
       and empty export from a wrong table_exists check.
 
+- [x] 2026-12-23 — **WhatsApp-style search added**: (a) sidebar/message search —
+      typing ≥2 chars keeps chat filtering and adds a **Messages** result
+      section (`search_messages` API, privacy-aware: WhatsApp assignments +
+      team participants enforced) with highlighted snippets; clicking a result
+      opens the chat and flashes/scrolls to that exact message (survives
+      mark-read re-renders via pending-flash re-scroll). (b) **In-conversation
+      search** — 🔍 in chat header opens a search bar: live highlights,
+      `1/2` counter, ↑/↓ + Enter/Shift+Enter navigation, Esc/✕ closes.
+      **Tests 15/15.** Browser-verified (Administrator): “Demo” → 4 results,
+      click jumps with flash, in-chat search shows 2 marks with current one
+      navigable. (Note: hard-reload raced a dev-watch rebuild once — hashed
+      bundles 404 until rebuild finishes; production `bench build` avoids this.)
+
 ### In progress
 
 - [ ] VPS **production** install (no staging exists) — needs from user: (1) SSH access method/user for the
@@ -280,4 +293,5 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-19 | Freshly sent reply bubble missing its quote (browser-verified) | `reply_preview` was only built in `get_team_conversation` (reply_map); the send-response serializer and realtime payload had none | Serializer falls back to a direct replied-message lookup when reply_map is absent; re-verified in browser (quote renders immediately on the just-sent reply) | whatsapp_hub/api/chat.py |
 | 2026-12-21 | “Administrator still has old bugs” (groups/duplicate) despite fixes | Unversioned `/assets/whatsapp_hub/...` URLs served with 12h public cache; long-open tabs never re-fetched fixed JS | Ship `*.bundle.js/css` (hooks use bundle names) → hashed dist URLs auto-invalidate; verified as Administrator (group created, single bubble). One-time Ctrl+Shift+R still needed for already-cached tabs | whatsapp_hub/public/js/whatsapp_hub.bundle.js, css/whatsapp_hub.bundle.css, hooks.py |
 | 2026-12-21 | First lifecycle uninstall aborted: `LinkExistsError: You can disable this Role instead of deleting it`; export file was `{}` | Roles held by users can't be deleted; export guard used `table_exists(scrub(doctype))` which never matches `tabwa_hub_*` names | before_uninstall: remove Has Role rows, disable (not delete) the role, re-enable on reinstall path via after_install only-if-missing; export gated on DocType existence. Lifecycle re-test passed (75 records exported, clean drop, 14/14 after reinstall) | whatsapp_hub/uninstall.py, dev-setup/lifecycle-test.sh |
+| 2026-12-23 | Test `test_team_direct_chat_flow` failed after adding search test (unread 2 ≠ 1) | New search test ran first (alphabetical) and left an unread message in the shared USER1↔USER2 room | Flow test now baselines with mark-read first and asserts by message name instead of absolute counts | whatsapp_hub/tests/test_chat_backend.py |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

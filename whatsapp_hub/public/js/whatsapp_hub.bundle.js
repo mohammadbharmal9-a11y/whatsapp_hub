@@ -40,6 +40,31 @@
 		);
 	}
 
+	function highlightText(escapedText, query) {
+		const linked = linkify(escapedText);
+		if (!query) return linked;
+		const needle = esc(query).toLowerCase();
+		if (!needle) return linked;
+		// Highlight plain-text runs only; skip inside <a ...> tags.
+		return linked.replace(/<[^>]+>|[^<]+/g, (chunk) => {
+			if (chunk.startsWith("<")) return chunk;
+			const lower = chunk.toLowerCase();
+			let out = "";
+			let idx = 0;
+			while (true) {
+				const at = lower.indexOf(needle, idx);
+				if (at < 0) {
+					out += chunk.slice(idx);
+					break;
+				}
+				out += chunk.slice(idx, at);
+				out += `<mark class="wah-search-hl">${chunk.slice(at, at + needle.length)}</mark>`;
+				idx = at + needle.length;
+			}
+			return out;
+		});
+	}
+
 	function parseDate(value) {
 		if (!value) return null;
 		const date = new Date(String(value).replace(" ", "T"));
@@ -108,6 +133,15 @@
 			this._loadingOlder = false;
 			this._stickBottom = true;
 			this._audioCtx = null;
+			this._messageResults = [];
+			this._messageResultsFor = "";
+			this._searchTimer = null;
+			this._jumpTarget = null;
+			this.inChatSearch = "";
+			this._searchMatches = [];
+			this._searchIndex = -1;
+			this._flashTarget = null;
+			this._flashSeq = 0;
 		}
 
 		init() {
@@ -178,13 +212,9 @@
 					this.loadChats();
 				})
 			);
-			let searchTimer = null;
 			this.el.search.addEventListener("input", () => {
-				clearTimeout(searchTimer);
-				searchTimer = setTimeout(() => {
-					this.search = this.el.search.value.trim();
-					this.loadChats();
-				}, 300);
+				clearTimeout(this._searchTimer);
+				this._searchTimer = setTimeout(() => this.onSidebarSearch(), 300);
 			});
 			this.root.querySelector(".wah-new-chat").addEventListener("click", () => this.openNewChatDialog());
 			const darkToggle = this.root.querySelector(".wah-dark-toggle");
@@ -205,6 +235,79 @@
 
 		renderPlaceholder() {
 			this.el.main.innerHTML = `<div class="wah-placeholder">${esc(__("Select a chat to start messaging"))}</div>`;
+		}
+
+		async onSidebarSearch() {
+			this.search = this.el.search.value.trim();
+			await this.loadChats();
+			if (this.search.length < 2) {
+				this._messageResults = [];
+				this._messageResultsFor = "";
+				this.renderChats();
+				return;
+			}
+			await this.loadMessageResults();
+		}
+
+		async loadMessageResults() {
+			const query = this.search;
+			try {
+				const rows = await apiCall("search_messages", { q: query, mode: this.mode, limit: 30 });
+				if (query !== this.search) return; // stale response
+				this._messageResults = rows || [];
+				this._messageResultsFor = query;
+			} catch {
+				if (query !== this.search) return;
+				this._messageResults = [];
+				this._messageResultsFor = query;
+			}
+			this.renderChats();
+		}
+
+		renderMessageResults() {
+			// Results header + rows appended after the chat list by renderChats.
+			if (!this._messageResultsFor || this._messageResultsFor !== this.search) return "";
+			const rows = this._messageResults;
+			let html = `<div class="wah-results-head">${esc(__("Messages"))} · ${rows.length}</div>`;
+			if (!rows.length) {
+				html += `<div class="wah-empty">${esc(__("No messages matching “{0}”", null, [this.search]))}</div>`;
+				return html;
+			}
+			html += rows
+				.map((row, index) => {
+					const name = row.name || row.title || row.key || "";
+					return `
+					<div class="wah-chat-item wah-msg-result" data-index="${index}" data-key="${esc(row.key || "")}">
+						${avatarHtml(name, row.image)}
+						<div class="wah-chat-meta">
+							<div class="wah-chat-name">${esc(name)}</div>
+							<div class="wah-chat-preview">${highlightText(esc(row.text || ""), this.search)}</div>
+						</div>
+						<div class="wah-chat-side">
+							<div class="wah-chat-time">${esc(fmtTime(row.creation))}</div>
+						</div>
+					</div>`;
+				})
+				.join("");
+			return html;
+		}
+
+		async openMessageResult(row) {
+			if (!row || !row.key) return;
+			// Team targets are room ids; WhatsApp targets are phone numbers.
+			this._jumpTarget = {
+				mode: row.mode || this.mode,
+				key: row.key,
+				messageName: row.message_name || "",
+				messageId: row.message_id || "",
+			};
+			// Ensure the chat is in the (unfiltered) list, then open it.
+			this.search = "";
+			if (this.el.search) this.el.search.value = "";
+			this._messageResults = [];
+			this._messageResultsFor = "";
+			await this.loadChats();
+			await this.openChat(row.key);
 		}
 
 		async loadChats() {
@@ -264,9 +367,18 @@
 
 		renderChats() {
 			if (!this.chats.length) {
-				this.el.list.innerHTML = `<div class="wah-empty">${esc(__("No chats found"))}</div>`;
+				const resultsOnly = this.renderMessageResults();
+				this.el.list.innerHTML = resultsOnly
+					? `<div class="wah-empty">${esc(__("No chats found"))}</div>${resultsOnly}`
+					: `<div class="wah-empty">${esc(__("No chats found"))}</div>`;
+				this.el.list.querySelectorAll(".wah-msg-result").forEach((item) =>
+					item.addEventListener("click", () =>
+						this.openMessageResult(this._messageResults[Number(item.dataset.index)])
+					)
+				);
 				return;
 			}
+			const resultsHtml = this.renderMessageResults();
 			this.el.list.innerHTML = this.chats
 				.map((chat) => {
 					const name = chat.name || chat.title || chat.phone || chat.room || "";
@@ -287,9 +399,14 @@
 						</div>
 					</div>`;
 				})
-				.join("");
-			this.el.list.querySelectorAll(".wah-chat-item").forEach((item) =>
+				.join("") + resultsHtml;
+			this.el.list.querySelectorAll(".wah-chat-item:not(.wah-msg-result)").forEach((item) =>
 				item.addEventListener("click", () => this.openChat(item.dataset.key))
+			);
+			this.el.list.querySelectorAll(".wah-msg-result").forEach((item) =>
+				item.addEventListener("click", () =>
+					this.openMessageResult(this._messageResults[Number(item.dataset.index)])
+				)
 			);
 		}
 
@@ -302,11 +419,27 @@
 			} else {
 				await this.loadTeamConversation(key);
 			}
+			this.applyJumpTarget();
+		}
+
+		applyJumpTarget() {
+			const target = this._jumpTarget;
+			this._jumpTarget = null;
+			if (!target || !target.key || target.key !== this.activeKey) return;
+			if (target.messageName) this.scrollToMessage(target.messageName);
+			else if (target.messageId) this.scrollToMessage(target.messageId);
 		}
 
 		buildConversationShell(headerHtml) {
 			this.el.main.innerHTML = `
 				<div class="wah-main-head">${headerHtml}</div>
+				<div class="wah-search-bar" style="display:none">
+					<input type="search" class="wah-search-input" placeholder="${esc(__("Search in conversation…"))}" />
+					<span class="wah-search-count"></span>
+					<button class="wah-icon-btn wah-search-prev" title="${esc(__("Previous match"))}">↑</button>
+					<button class="wah-icon-btn wah-search-next" title="${esc(__("Next match"))}">↓</button>
+					<button class="wah-icon-btn wah-search-close" title="${esc(__("Close search"))}">✕</button>
+				</div>
 				<div class="wah-messages"></div>
 				<div class="wah-typing"></div>
 				<div class="wah-reply-bar" style="display:none"></div>
@@ -338,6 +471,9 @@
 				replyBar: this.el.main.querySelector(".wah-reply-bar"),
 				recBar: this.el.main.querySelector(".wah-recording"),
 				micBtn: this.el.main.querySelector(".wah-mic-btn"),
+				searchBar: this.el.main.querySelector(".wah-search-bar"),
+				searchInput: this.el.main.querySelector(".wah-search-input"),
+				searchCount: this.el.main.querySelector(".wah-search-count"),
 			};
 			this.conv.emoji.innerHTML = EMOJIS.map((emoji) => `<button data-emoji="${emoji}">${emoji}</button>`).join("");
 			this.conv.emoji.querySelectorAll("button").forEach((button) =>
@@ -379,6 +515,20 @@
 			if (back) back.addEventListener("click", () => this.root.classList.remove("chat-open"));
 			const menuBtn = this.conv.head.querySelector(".wah-menu-btn");
 			if (menuBtn) menuBtn.addEventListener("click", () => this.toggleMenu());
+			const searchBtn = this.conv.head.querySelector(".wah-search-btn");
+			if (searchBtn) searchBtn.addEventListener("click", () => this.openInChatSearch());
+			this.conv.searchInput.addEventListener("input", () => this.applyInChatSearch());
+			this.conv.searchInput.addEventListener("keydown", (event) => {
+				if (event.key === "Enter") {
+					event.preventDefault();
+					this.stepInChatSearch(event.shiftKey ? -1 : 1);
+				} else if (event.key === "Escape") {
+					this.closeInChatSearch();
+				}
+			});
+			this.conv.searchBar.querySelector(".wah-search-next").addEventListener("click", () => this.stepInChatSearch(1));
+			this.conv.searchBar.querySelector(".wah-search-prev").addEventListener("click", () => this.stepInChatSearch(-1));
+			this.conv.searchBar.querySelector(".wah-search-close").addEventListener("click", () => this.closeInChatSearch());
 		}
 
 		draftKey() {
@@ -464,6 +614,28 @@
 			box.querySelectorAll("img.wah-media-img").forEach((img) =>
 				img.addEventListener("click", () => window.open(img.src, "_blank"))
 			);
+			if (this._flashTarget) {
+				const flashTarget = this._flashTarget;
+				const seq = this._flashSeq;
+				const escaped = window.CSS && CSS.escape ? CSS.escape(flashTarget) : flashTarget.replace(/"/g, "");
+				const row = box.querySelector(`[data-msg-name="${escaped}"],[data-msg-wamid="${escaped}"]`);
+				if (row) {
+					// Re-scroll on every rebuild while flash is pending, so the
+					// target stays reachable even if an earlier jump raced a
+					// mark-read re-render that replaced the bubbles.
+					row.scrollIntoView({ block: "center" });
+					const bubble = row.querySelector(".wah-bubble");
+					if (bubble) {
+						bubble.classList.add("flash");
+						setTimeout(() => {
+							if (this._flashSeq === seq) {
+								bubble.classList.remove("flash");
+								this._flashTarget = null;
+							}
+						}, 1200);
+					}
+				}
+			}
 			if (wasNearBottom) this.scrollMessagesToBottom();
 		}
 
@@ -543,7 +715,7 @@
 							${senderLine}
 							${quoteHtml}
 							${media}
-							${text ? `<div class="wah-bubble-text">${linkify(esc(text))}</div>` : ""}
+							${text ? `<div class="wah-bubble-text">${this.inChatSearch ? highlightText(esc(text), this.inChatSearch) : linkify(esc(text))}</div>` : ""}
 							<div class="wah-bubble-meta"><span>${esc(time)}</span>${ticks}</div>
 							${reactionsHtml}
 						</div>
@@ -554,7 +726,80 @@
 		headerButtonsHtml() {
 			return `
 				<button class="wah-icon-btn wah-back-btn" title="${esc(__("Back"))}">←</button>
+				<button class="wah-icon-btn wah-search-btn" title="${esc(__("Search in conversation"))}">🔍</button>
 				<button class="wah-icon-btn wah-menu-btn" title="${esc(__("Chat actions"))}">⋮</button>`;
+		}
+
+		openInChatSearch() {
+			if (!this.conv) return;
+			this.conv.searchBar.style.display = "flex";
+			this.conv.searchInput.focus();
+			this.conv.searchInput.select();
+		}
+
+		closeInChatSearch() {
+			if (!this.conv) return;
+			this.conv.searchBar.style.display = "none";
+			this.conv.searchInput.value = "";
+			this.inChatSearch = "";
+			this._searchMatches = [];
+			this._searchIndex = -1;
+			this.renderMessages();
+			this.conv.textarea.focus();
+		}
+
+		applyInChatSearch() {
+			this.inChatSearch = (this.conv.searchInput.value || "").trim();
+			this._searchMatches = [];
+			this._searchIndex = -1;
+			if (!this.inChatSearch) {
+				this.renderMessages();
+				this.updateSearchCount();
+				return;
+			}
+			const needle = this.inChatSearch.toLowerCase();
+			this.messages.forEach((message) => {
+				const text = String(message.message || message.content || "").toLowerCase();
+				if (text.includes(needle)) this._searchMatches.push(message.name || message.message_id || "");
+			});
+			this.renderMessages();
+			this.updateSearchCount();
+			if (this._searchMatches.length) this.stepInChatSearch(1, true);
+		}
+
+		updateSearchCount() {
+			if (!this.conv) return;
+			if (!this.inChatSearch) this.conv.searchCount.textContent = "";
+			else if (!this._searchMatches.length) this.conv.searchCount.textContent = "0";
+			else this.conv.searchCount.textContent = `${this._searchIndex + 1}/${this._searchMatches.length}`;
+		}
+
+		stepInChatSearch(direction, first = false) {
+			if (!this._searchMatches.length) {
+				this.updateSearchCount();
+				return;
+			}
+			if (first) this._searchIndex = direction > 0 ? 0 : this._searchMatches.length - 1;
+			else {
+				this._searchIndex =
+					(this._searchIndex + direction + this._searchMatches.length) % this._searchMatches.length;
+			}
+			this.updateSearchCount();
+			this.scrollToMessage(this._searchMatches[this._searchIndex]);
+			this.markCurrentHighlight();
+		}
+
+		markCurrentHighlight() {
+			if (!this.conv) return;
+			this.conv.messages.querySelectorAll("mark.wah-search-hl.current").forEach((mark) => mark.classList.remove("current"));
+			const target = this._searchMatches[this._searchIndex];
+			if (!target) return;
+			const escaped = window.CSS && CSS.escape ? CSS.escape(target) : target.replace(/"/g, "");
+			const row = this.conv.messages.querySelector(
+				`[data-msg-name="${escaped}"],[data-msg-wamid="${escaped}"]`
+			);
+			const mark = row && row.querySelector("mark.wah-search-hl");
+			if (mark) mark.classList.add("current");
 		}
 
 		async loadWhatsappConversation(phone) {
@@ -999,6 +1244,10 @@
 
 		scrollToMessage(target) {
 			if (!target || !this.conv) return;
+			// Remember the target: later re-renders (mark-read reload etc.)
+			// re-apply the scroll + flash so it survives rebuilds.
+			this._flashTarget = target;
+			this._flashSeq = (this._flashSeq || 0) + 1;
 			const escaped = window.CSS && CSS.escape ? CSS.escape(target) : target.replace(/"/g, "");
 			const el = this.conv.messages.querySelector(
 				`[data-msg-name="${escaped}"],[data-msg-wamid="${escaped}"]`

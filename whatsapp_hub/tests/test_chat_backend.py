@@ -106,11 +106,13 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		frappe.db.commit()
 
 	def test_team_direct_chat_flow(self):
-		frappe.set_user(USER1)
-		result = hub_chat.open_direct_chat(USER2)
+		frappe.set_user(USER2)
+		result = hub_chat.open_direct_chat(USER1)
 		room = result["room"]
 		self.assertEqual(result["room_type"], "Direct")
+		hub_chat.mark_team_read(room)  # baseline: clear messages from other tests
 
+		frappe.set_user(USER1)
 		sent = hub_chat.send_team_message(room, "Hello from team chat")
 		self.assertEqual(sent["content"], "Hello from team chat")
 
@@ -121,7 +123,9 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		self.assertEqual(mine[0]["unread_count"], 1)
 
 		conversation = hub_chat.get_team_conversation(room)
-		self.assertEqual(len(conversation["messages"]), 1)
+		self.assertTrue(
+			any(message["name"] == sent["name"] for message in conversation["messages"])
+		)
 		hub_chat.mark_team_read(room)
 
 		chats = hub_chat.get_chats(mode="team")
@@ -371,6 +375,32 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		outgoing = [m for m in conversation["messages"] if m["outgoing"]]
 		self.assertTrue(outgoing)
 		self.assertEqual(outgoing[0]["reply_preview"]["text"], "Hello from customer")
+
+	def test_search_messages_is_privacy_aware(self):
+		phone = "919876543250"
+		frappe.set_user("Administrator")
+		incoming = _insert_incoming(phone, "Please resend invoice copy")
+		hub_chat.set_chat_state(mode="whatsapp", phone=phone, assigned_to=USER2)
+
+		# Assignee finds it; another hub user does not (assigned = private).
+		frappe.set_user(USER2)
+		hits = hub_chat.search_messages(q="invoice copy", mode="whatsapp")
+		self.assertTrue(any(hit["key"] == phone and hit["message_name"] == incoming.name for hit in hits))
+
+		frappe.set_user(USER1)
+		hits = hub_chat.search_messages(q="invoice copy", mode="whatsapp")
+		self.assertFalse(any(hit["key"] == phone for hit in hits))
+
+		# Team search only returns rooms the searcher participates in.
+		frappe.set_user(USER1)
+		room = hub_chat.open_direct_chat(USER2)["room"]
+		sent = hub_chat.send_team_message(room, "Searchable team phrase zebra")
+		frappe.set_user(USER2)
+		team_hits = hub_chat.search_messages(q="zebra", mode="team")
+		self.assertTrue(any(hit["message_name"] == sent["name"] for hit in team_hits))
+		frappe.set_user(USER3)
+		team_hits = hub_chat.search_messages(q="zebra", mode="team")
+		self.assertFalse(any(hit["message_name"] == sent["name"] for hit in team_hits))
 
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")
