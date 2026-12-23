@@ -239,6 +239,16 @@ _Last updated: 2026-12-19_
       navigable. (Note: hard-reload raced a dev-watch rebuild once — hashed
       bundles 404 until rebuild finishes; production `bench build` avoids this.)
 
+- [x] 2026-12-23 — **Full-history paging for in-chat search + sidebar jump**:
+      `search_conversation_messages` searches the *entire* conversation on the
+      server (privacy-checked like opening it); the client pages back in
+      50-message windows (`ensureMessageLoaded`, deduped) until the match is
+      loaded, then scrolls/flashes/highlights it; ↑/↓ steps page likewise.
+      Sidebar result clicks benefit too (pending-flash re-scrolls on rebuild).
+      **Tests 16/16.** Browser-verified with a 67-message seeded history:
+      opened with 50 bubbles (needle absent) → search found it, paged to 67,
+      counter 1/1, needle highlighted as current.
+
 ### In progress
 
 - [ ] VPS **production** install (no staging exists) — needs from user: (1) SSH access method/user for the

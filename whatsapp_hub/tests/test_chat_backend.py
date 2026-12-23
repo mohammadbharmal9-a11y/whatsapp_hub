@@ -402,6 +402,31 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		team_hits = hub_chat.search_messages(q="zebra", mode="team")
 		self.assertFalse(any(hit["message_name"] == sent["name"] for hit in team_hits))
 
+	def test_search_conversation_messages_full_history(self):
+		frappe.set_user(USER1)
+		room = hub_chat.open_direct_chat(USER2)["room"]
+		hub_chat.send_team_message(room, "Ancient history needle phrase")
+		hub_chat.send_team_message(room, "ordinary follow-up")
+
+		frappe.set_user(USER2)
+		result = hub_chat.search_conversation_messages(mode="team", key=room, q="needle phrase")
+		self.assertEqual(result["total"], 1)
+		self.assertEqual(result["matches"][0]["text"], "Ancient history needle phrase")
+
+		# Outsider cannot search this room at all.
+		frappe.set_user(USER3)
+		with self.assertRaises(frappe.PermissionError):
+			hub_chat.search_conversation_messages(mode="team", key=room, q="needle")
+
+		# WhatsApp: full history across the phone conversation.
+		phone = "919876543260"
+		frappe.set_user("Administrator")
+		_insert_incoming(phone, "Old invoice from last year")
+		_insert_incoming(phone, "New invoice")
+		wa = hub_chat.search_conversation_messages(mode="whatsapp", key=phone, q="invoice")
+		self.assertGreaterEqual(wa["total"], 2)
+		self.assertEqual(wa["matches"][0]["text"], "Old invoice from last year")
+
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")
 		templates = hub_chat.get_templates()

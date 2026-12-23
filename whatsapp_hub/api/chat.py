@@ -1145,6 +1145,70 @@ def search_messages(q="", mode="whatsapp", limit=30):
 
 
 @frappe.whitelist()
+def search_conversation_messages(mode="team", key="", q="", limit=500):
+	"""Search the *entire* history of one conversation (not just loaded messages).
+
+	Returns matches oldest-first: [{key, creation, text}]. The client uses
+	creation + key to page in the window around a match when it is not yet
+	loaded (see wa_hub JS ensureSearchMatchLoaded). Privacy is identical to
+	opening the conversation (participants / WhatsApp assignee rules).
+	"""
+	ensure_hub_access()
+	q = (q or "").strip()
+	if not q or not key:
+		return {"matches": [], "total": 0}
+	limit = max(1, min(int(limit or 500), 500))
+	like = f"%{q}%"
+
+	if mode == "team":
+		_ensure_room_access(key)
+		rows = frappe.get_all(
+			"WA Hub Chat Message",
+			filters={"room": key, "content": ["like", like]},
+			fields=["name", "content", "creation"],
+			order_by="creation asc",
+			limit=limit,
+		)
+		matches = [
+			{
+				"key": row.name,
+				"name": row.name,
+				"message_id": "",
+				"creation": _ts(row.creation),
+				"text": strip_tags(row.content)[:200],
+			}
+			for row in rows
+		]
+		return {"matches": matches, "total": len(matches)}
+
+	# WhatsApp: one phone conversation across all history.
+	phone = normalize_phone(key)
+	_ensure_whatsapp_access(phone)
+	rows = frappe.db.sql(
+		f"""
+		SELECT m.name, m.message, m.creation, m.message_id
+		FROM `tabWhatsApp Message` m
+		WHERE {_PHONE_KEY} = %s AND m.message LIKE %s
+		ORDER BY m.creation ASC
+		LIMIT %s
+		""",
+		(phone, like, limit),
+		as_dict=True,
+	)
+	matches = [
+		{
+			"key": row.message_id or row.name,
+			"name": row.name,
+			"message_id": row.message_id or "",
+			"creation": _ts(row.creation),
+			"text": strip_tags(row.message)[:200],
+		}
+		for row in rows
+	]
+	return {"matches": matches, "total": len(matches)}
+
+
+@frappe.whitelist()
 def open_direct_chat(other_user):
 	ensure_hub_access()
 	if not other_user or other_user == frappe.session.user:

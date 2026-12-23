@@ -748,25 +748,6 @@
 			this.conv.textarea.focus();
 		}
 
-		applyInChatSearch() {
-			this.inChatSearch = (this.conv.searchInput.value || "").trim();
-			this._searchMatches = [];
-			this._searchIndex = -1;
-			if (!this.inChatSearch) {
-				this.renderMessages();
-				this.updateSearchCount();
-				return;
-			}
-			const needle = this.inChatSearch.toLowerCase();
-			this.messages.forEach((message) => {
-				const text = String(message.message || message.content || "").toLowerCase();
-				if (text.includes(needle)) this._searchMatches.push(message.name || message.message_id || "");
-			});
-			this.renderMessages();
-			this.updateSearchCount();
-			if (this._searchMatches.length) this.stepInChatSearch(1, true);
-		}
-
 		updateSearchCount() {
 			if (!this.conv) return;
 			if (!this.inChatSearch) this.conv.searchCount.textContent = "";
@@ -774,26 +755,12 @@
 			else this.conv.searchCount.textContent = `${this._searchIndex + 1}/${this._searchMatches.length}`;
 		}
 
-		stepInChatSearch(direction, first = false) {
-			if (!this._searchMatches.length) {
-				this.updateSearchCount();
-				return;
-			}
-			if (first) this._searchIndex = direction > 0 ? 0 : this._searchMatches.length - 1;
-			else {
-				this._searchIndex =
-					(this._searchIndex + direction + this._searchMatches.length) % this._searchMatches.length;
-			}
-			this.updateSearchCount();
-			this.scrollToMessage(this._searchMatches[this._searchIndex]);
-			this.markCurrentHighlight();
-		}
-
 		markCurrentHighlight() {
 			if (!this.conv) return;
 			this.conv.messages.querySelectorAll("mark.wah-search-hl.current").forEach((mark) => mark.classList.remove("current"));
-			const target = this._searchMatches[this._searchIndex];
-			if (!target) return;
+			const match = this._searchMatches[this._searchIndex];
+			if (!match) return;
+			const target = match.name || match.message_id || match.key || "";
 			const escaped = window.CSS && CSS.escape ? CSS.escape(target) : target.replace(/"/g, "");
 			const row = this.conv.messages.querySelector(
 				`[data-msg-name="${escaped}"],[data-msg-wamid="${escaped}"]`
@@ -900,6 +867,81 @@
 				/* ignore */
 			} finally {
 				this._loadingOlder = false;
+			}
+		}
+
+		// ---- Full-history in-conversation search (pages through all history) ----
+
+		async ensureMessageLoaded(match) {
+			// Already on screen?
+			if (this.messageIsLoaded(match)) return true;
+			// Page backwards in 50-message windows until it appears or history ends.
+			let guard = 0;
+			while (!this.messageIsLoaded(match) && this.messages.length && guard < 40) {
+				guard += 1;
+				const before = this.messages[0].creation;
+				const data =
+					this.mode === "whatsapp"
+						? await apiCall("get_whatsapp_conversation", { phone: this.activeKey, before })
+						: await apiCall("get_team_conversation", { room: this.activeKey, before });
+				const older = data.messages || [];
+				if (!older.length) break;
+				const known = new Set(this.messages.map((m) => m.name));
+				this.messages = older.filter((m) => !known.has(m.name)).concat(this.messages);
+				this.renderMessages();
+			}
+			return this.messageIsLoaded(match);
+		}
+
+		messageIsLoaded(match) {
+			if (!match) return false;
+			return this.messages.some(
+				(message) => message.name === match.name || (match.message_id && message.message_id === match.message_id)
+			);
+		}
+
+		async applyInChatSearch() {
+			this.inChatSearch = (this.conv.searchInput.value || "").trim();
+			this._searchMatches = [];
+			this._searchIndex = -1;
+			if (!this.inChatSearch) {
+				this.renderMessages();
+				this.updateSearchCount();
+				return;
+			}
+			// Server searches the ENTIRE history of this conversation.
+			try {
+				const result = await apiCall("search_conversation_messages", {
+					mode: this.mode,
+					key: this.activeKey,
+					q: this.inChatSearch,
+				});
+				this._searchMatches = (result && result.matches) || [];
+			} catch {
+				this._searchMatches = [];
+			}
+			this.renderMessages();
+			this.updateSearchCount();
+			if (this._searchMatches.length) await this.stepInChatSearch(1, true);
+		}
+
+		async stepInChatSearch(direction, first = false) {
+			if (!this._searchMatches.length) {
+				this.updateSearchCount();
+				return;
+			}
+			if (first) {
+				this._searchIndex = direction > 0 ? 0 : this._searchMatches.length - 1;
+			} else {
+				this._searchIndex =
+					(this._searchIndex + direction + this._searchMatches.length) % this._searchMatches.length;
+			}
+			this.updateSearchCount();
+			const match = this._searchMatches[this._searchIndex];
+			const loaded = await this.ensureMessageLoaded(match);
+			if (loaded) {
+				this.scrollToMessage(match.name || match.message_id || match.key);
+				this.markCurrentHighlight();
 			}
 		}
 

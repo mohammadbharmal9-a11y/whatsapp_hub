@@ -136,6 +136,9 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     opens that chat and scrolls/flashes to the message. (b) in-conversation:
     🔍 header button opens a search bar with live highlights, match counter,
     ↑/↓/Enter navigation. Server-side only over messages the user may read.
+    In-conversation search pages through the **full history** (server
+    `search_conversation_messages` + client window-loading per match), not
+    just the initially loaded 50 messages.
 
 ## Hard constraints
 
