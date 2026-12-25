@@ -1,6 +1,27 @@
 // WhatsApp Hub full-page chat (/app/whatsapp-hub).
-// The shared chat component lives in public/js/whatsapp_hub.js (WAHub),
+// The shared chat component lives in whatsapp_hub.bundle.js (WAHub),
 // loaded on every Desk page via app_include_js.
+
+// Self-heal a poisoned localStorage page cache: Frappe caches classic page
+// docs under "_page:whatsapp-hub"; a transient 403 (e.g. during a restart or
+// before the Hub role was granted) would otherwise replay forever as a
+// dead-end "Not permitted" page. If our cached doc has no script, drop it.
+try {
+	const cached = localStorage.getItem("_page:whatsapp-hub");
+	if (cached) {
+		const parsed = JSON.parse(cached);
+		const cachedScript = parsed && parsed.docs && parsed.docs.script;
+		if (!cachedScript || !String(cachedScript).includes("whatsapp-hub")) {
+			localStorage.removeItem("_page:whatsapp-hub");
+			if (!window.__waHubCacheCleared) {
+				window.__waHubCacheCleared = true;
+				window.location.reload();
+			}
+		}
+	}
+} catch (e) {
+	/* cache inspection is best-effort */
+}
 
 frappe.pages["whatsapp-hub"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({

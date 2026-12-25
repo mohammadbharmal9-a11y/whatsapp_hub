@@ -1985,19 +1985,24 @@
 		});
 
 		// Show the bubble only for users who actually have hub access.
-		apiCall("get_unread_counts")
-			.then((counts) => {
-				button.style.display = "";
-				setBadge(counts.total || 0);
-				setInterval(() => {
-					apiCall("get_unread_counts")
-						.then((next) => setBadge(next.total || 0))
-						.catch(() => {});
-				}, 60000);
-			})
-			.catch(() => {
-				button.remove();
-			});
+		// Re-check every minute: login switches / role revocation must never
+		// strand a zombie bubble (or a dead-end "Not permitted" page).
+		const refreshAccess = () =>
+			apiCall("get_unread_counts")
+				.then((counts) => {
+					button.style.display = "";
+					setBadge(counts.total || 0);
+				})
+				.catch(() => {
+					button.remove();
+					clearInterval(accessTimer);
+					if (drawer) {
+						drawer.remove();
+						drawer = null;
+					}
+				});
+		refreshAccess();
+		const accessTimer = setInterval(refreshAccess, 60000);
 	}
 
 	if (frappe.after_app_ready) {
