@@ -300,17 +300,20 @@ _Last updated: 2026-12-19_
       Verified: no-role user → no bubble; hub1 → page loads; poisoned cache
       → auto-recovery to working page. **Tests 17/17.**
 
+- [x] 2026-12-25 — **VPS pre-flight confirmed by user**: bench
+      `/home/ert/frappe-bench`, site `erterp`; frappe_whatsapp `master`
+      `08bc1f6`; Frappe 16.56.0 `49789a1`, ERPNext 16.55.0 `8e10a34`,
+      HRMS 16.53.2 `ba5371c`, India Compliance 16.11.0 `53a39ca`,
+      Payments `9e842a4`, CRM 16.0.3 local `2d7e94f`, wa_crm_bridge
+      `develop 8fd2ea9`, whatsapp_chat `afed1fa` (unused); 240G free.
+      Install will be user-run copy-paste, phase-gated (backup → get-app →
+      install → migrate/build/restart → role grants → Meta test).
+
 ### In progress
 
-- [ ] Get exact app clone commands/branches from VPS (`ls apps/`, `sites/apps.txt`,
-      per-app `git remote -v`/`branch --show-current`), clone them here, then
-      adjust Hub (bridge-pool awareness + WhatsApp Contact fallback), test
-      install on `erterp.localhost`, push, then VPS production install.
-      Ubuntu 24.04 VPS, (2) bench path + site name(s) (`bench --site <site>
-      list-apps` output), (3) `frappe_whatsapp` branch on the VPS (`git -C
-      apps/frappe_whatsapp branch --show-current`), (4) whether a staging site
-      exists or we create one, (5) confirm the live WhatsApp number/webhook is
-      already working through `frappe_whatsapp` there.
+- [ ] VPS **production** install (no staging exists) — Phase 0 done; next:
+      backup, then `deploy/install-prod.sh erterp` equivalents manually,
+      verifying each phase output before proceeding.
 
 ### Errors encountered
 
@@ -319,15 +322,10 @@ _Last updated: 2026-12-19_
 
 ### Next actions
 
-1. **VPS staging install** (after pre-flight info above): site backup →
-   `bench get-app https://github.com/mohammadbharmal9-a11y/whatsapp_hub --branch version-16`
-   → `bench --site <staging> install-app whatsapp_hub` → `migrate` →
-   `bench build --app whatsapp_hub` → `clear-cache`/`restart` → grant
-   `WhatsApp Hub User` role to test staff → Meta test-number round-trip.
-2. Only after staging passes: install on the production site the same way.
-3. README with VPS install steps (`bench get-app ... --branch version-16`).
-4. On VPS: staging site first → `bench get-app` + `install-app whatsapp_hub`
-   → Meta test round-trip → production site.
+1. VPS Phase 1: full site backup (`bench --site erterp backup --with-files`)
+   and confirm backup files exist.
+2. VPS Phase 2: `bench get-app` whatsapp_hub, install-app, migrate, build,
+   restart; grant `WhatsApp Hub User` via direct Has Role rows; Meta test.
 
 ## Error & solution log
 

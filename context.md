@@ -194,7 +194,11 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   FY 2026-04-01–2027-03-31), country India, currency INR, timezone
   Asia/Kolkata, chart `Standard`; `is_setup_complete=True` (fix script
   `dev-setup/fix-setup-wizard.py`, see progress.md error log).
-- VPS site name(s); whether a staging site exists or must be created.
-- Exact `frappe_whatsapp` branch on the VPS (for local WSL clone parity).
+- VPS production bench/site confirmed 2026-12-25: bench `/home/ert/frappe-bench`,
+  site `erterp`; `frappe_whatsapp` `master @ 08bc1f6`; Frappe 16.56.0 (49789a1),
+  ERPNext 16.55.0 (8e10a34), HRMS 16.53.2 (ba5371c), India Compliance 16.11.0
+  (53a39ca), Payments 9e842a4, CRM 16.0.3 local fix 2d7e94f, wa_crm_bridge
+  develop 8fd2ea9, whatsapp_chat afed1fa (unused, to remove cleanly later);
+  disk 240G free. Production install is user-run copy-paste, phase-gated.
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
   for the audit, not blocking since we are building fresh.
