@@ -317,6 +317,8 @@ _Last updated: 2026-12-19_
       now shows `whatsapp_hub 0.0.1 version-16` alongside unchanged
       frappe/payments/erpnext/hrms/india_compliance/frappe_whatsapp/crm/
       whatsapp_chat/wa_crm_bridge. No existing app was removed or altered.
+      Later same day bumped to **0.1.0** (everyone-access policy) — user
+      confirmed VPS `list-apps` now shows the new version.
 
 - [x] 2026-12-25 — **Access policy changed per user request**: every logged-in
       Desk user can now open WhatsApp Hub (Page roles emptied; `ensure_hub_access`
@@ -346,8 +348,10 @@ _Last updated: 2026-12-19_
 1. ~~VPS Phase 1 backup~~ — done 2026-12-25 (user-confirmed).
 2. ~~VPS Phase 2 get-app/install/migrate/build/restart~~ — done 2026-12-25;
    `list-apps` shows whatsapp_hub installed, others unchanged.
-3. VPS Phase 3 (now): grant `WhatsApp Hub User` via direct Has Role rows;
-   open `/app/whatsapp-hub`; Meta send/receive + template test.
+3. ~~VPS Phase 3 role grants~~ — superseded 2026-12-25: access is now open to
+   every logged-in Desk user (no grant needed); verify in browser instead.
+4. VPS Phase 4 (now): open `/app/whatsapp-hub` as manager + one staff user;
+   Meta send/receive + template test; then clean `whatsapp_chat` removal.
 
 ## Error & solution log
 

@@ -204,5 +204,7 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   disk 240G free. Production install is user-run copy-paste, phase-gated.
   **Installed 2026-12-25**: `whatsapp_hub 0.0.1 version-16` now appears in
   `bench --site erterp list-apps` with all existing apps unchanged.
+  **Updated to 0.1.0 same day** (everyone-access + assigned-only policy;
+  user confirmed new version shows on VPS).
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
   for the audit, not blocking since we are building fresh.
