@@ -147,6 +147,18 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     `search_conversation_messages` + client window-loading per match), not
     just the initially loaded 50 messages.
 
+16. **Real site = `erterp` (studied 2026-12-25 from restored `erterp_prod` DB)**:
+    Company Earthtech Innovations Pvt Ltd (India/INR); 10 enabled users;
+    `frappe_whatsapp` 1.0.12/master, 1 Active default account, 511 messages,
+    12 templates — schema fully compatible with Hub. Live customisations to
+    respect: **`wa_crm_bridge`** assignment pool (`WA Assignment Settings`,
+    currently Anil Miyatra) + CRM-link Server Script (reads stale
+    `from_number`, no-op today); orphan **`tabWhatsApp Contact` (183 rows)**
+    from removed `whatsapp_chat` — read-only fallback for contact
+    names/assignees, never written. Real app set also includes payments,
+    hrms, india_compliance, print_designer, crm, workboard (+ indiamart
+    module) — none present in this bench yet.
+
 ## Hard constraints
 
 - Must be compatible with ERPNext/Frappe **version-16** (bench on Ubuntu 24.04:

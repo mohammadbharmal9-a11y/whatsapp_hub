@@ -258,9 +258,30 @@ _Last updated: 2026-12-19_
       detected (“server down”) → cleared/restarted → HTTP 200. Background
       `bench-start.sh` sessions are now fallback-only (would clash on ports).
 
+- [x] 2026-12-25 — **Real `erterp` DB studied locally** (site `erterp.localhost`,
+      DB `erterp_prod`, restored in this bench): Frappe 16.67.1 + ERPNext
+      16.64.0 + frappe_whatsapp 1.0.12 (master) schema matches our code exactly
+      (all WhatsApp Message columns present; 511 messages Apr–Nov 2026,
+      text/image/document/flow/location; statuses incl. read/delivered/failed;
+      1 Active default account v18.0; 386 Customers/360 Suppliers/952 Leads/
+      16 Employees; company Earthtech Innovations Pvt Ltd, India/INR).
+      Findings requiring app changes: (1) **`wa_crm_bridge` is live** —
+      `WA Assignment Settings` (custom single, pool = [Anil Miyatra]) + Server
+      Script “Whatsapp message link to Frappe CRM” (reads nonexistent
+      `from_number`, currently no-op) — Hub must interoperate, not replace.
+      (2) **Orphan `tabWhatsApp Contact` table with 183 contacts** (old
+      whatsapp_chat: contact_name/mobile_no/email-assignee/last_message) —
+      read-only fallback source for names/assignments; never write/delete.
+      (3) This bench lacks 8 real apps (payments, hrms, india_compliance,
+      print_designer, crm, whatsapp_chat, workboard, wa_crm_bridge) — faithful
+      local install test needs their exact repos/branches from the VPS.
+
 ### In progress
 
-- [ ] VPS **production** install (no staging exists) — needs from user: (1) SSH access method/user for the
+- [ ] Get exact app clone commands/branches from VPS (`ls apps/`, `sites/apps.txt`,
+      per-app `git remote -v`/`branch --show-current`), clone them here, then
+      adjust Hub (bridge-pool awareness + WhatsApp Contact fallback), test
+      install on `erterp.localhost`, push, then VPS production install.
       Ubuntu 24.04 VPS, (2) bench path + site name(s) (`bench --site <site>
       list-apps` output), (3) `frappe_whatsapp` branch on the VPS (`git -C
       apps/frappe_whatsapp branch --show-current`), (4) whether a staging site
