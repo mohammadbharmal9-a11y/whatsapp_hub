@@ -1,0 +1,24 @@
+[Unit]
+Description=WhatsApp Hub local dev bench (test.localhost)
+After=network.target mariadb.service redis-server.service
+Wants=mariadb.service redis-server.service
+
+[Service]
+Type=simple
+User=frappe
+WorkingDirectory=/home/frappe/frappe-bench
+Environment=PATH=/home/frappe/.local/bin:/home/frappe/.nvm/versions/node/v24.24.0/bin:/usr/local/bin:/usr/bin:/bin
+# Clear stale/manual bench listeners (web/socketio/redis) so this unit owns
+# the ports exclusively — a second `bench start` would otherwise fail on
+# redis bind (known clash). bench start spawns its own redis instances.
+ExecStartPre=/usr/bin/bash -c "for p in 8000 9000 11000 13000; do pid=$(ss -ltnp \"sport = :$p\" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2); [ -n \"$pid\" ] && kill $pid 2>/dev/null || true; done; sleep 1"
+ExecStart=/home/frappe/.local/bin/bench start
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=10
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

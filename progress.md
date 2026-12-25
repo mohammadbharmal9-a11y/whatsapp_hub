@@ -249,6 +249,15 @@ _Last updated: 2026-12-19_
       opened with 50 bubbles (needle absent) → search found it, paged to 67,
       counter 1/1, needle highlighted as current.
 
+- [x] 2026-12-25 — **Keep-running watchdog installed (user request)**:
+      systemd `whatsapp-hub-bench.service` (enabled + Restart=always; unit
+      clears stale listeners on 8000/9000/11000/13000 before `bench start`)
+      inside WSL + Windows scheduled task “WhatsApp Hub Watchdog”
+      (1-min probe of /login → port-clear + service restart; logs to
+      `dev-setup/watchdog.log`). Self-heal proven twice: killed web listener →
+      detected (“server down”) → cleared/restarted → HTTP 200. Background
+      `bench-start.sh` sessions are now fallback-only (would clash on ports).
+
 ### In progress
 
 - [ ] VPS **production** install (no staging exists) — needs from user: (1) SSH access method/user for the

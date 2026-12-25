@@ -31,9 +31,16 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   + `bench --site <site> install-app whatsapp_hub` (see README.md).
 - Local dev server (WSL bench, site `test.localhost`): http://localhost:8000,
   Administrator/admin — **local dev only, never a production credential**.
-  Start it from WSL with `bash "/mnt/d/Opencode Projects/Whatsapp Chat app in ERPNext16/dev-setup/bench-start.sh"`
-  (keeps running while that session stays open), or `cd ~/frappe-bench && bench start` inside Ubuntu.
-  Stop with `dev-setup/kill-bench-ports.sh`.
+  KEEP-RUNNING setup (2026-12-25, user request): systemd unit
+  `whatsapp-hub-bench.service` (enabled, `Restart=always`, ExecStartPre clears
+  stale bench ports) owns `bench start` inside WSL — it survives agent shell
+  sessions ending and restarts crashes. Windows scheduled task
+  **“WhatsApp Hub Watchdog”** (every 1 min + at logon, `dev-setup/watchdog.ps1`,
+  elevated registration) probes http://localhost:8000/login; if down it clears
+  ports + `systemctl restart`s the unit (covers WSL VM sleep at logon).
+  Manual control: `sudo systemctl status|restart|stop whatsapp-hub-bench.service`;
+  logs in `dev-setup/watchdog.log`. Manual `bench-start.sh` is now only a
+  fallback — do NOT run it while the service owns the ports (bind clash).
 
 ## Decisions confirmed by user (2026-12-19)
 
