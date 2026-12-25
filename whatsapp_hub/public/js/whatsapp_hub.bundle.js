@@ -386,12 +386,18 @@
 					const active = chat.key === this.activeKey ? " active" : "";
 					let ticks = "";
 					if (this.mode === "whatsapp" && chat.last_outgoing) ticks = tickHtml(chat.last_status);
+					let assignChip = "";
+					if (this.mode === "whatsapp") {
+						assignChip = chat.assigned_to
+							? ` · 👤 ${esc(chat.assigned_to)}`
+							: ` · <span class="wah-unassigned">${esc(__("Unassigned"))}</span>`;
+					}
 					return `
 					<div class="wah-chat-item${active}" data-key="${esc(chat.key)}">
 						${avatarHtml(name, chat.image)}
 						<div class="wah-chat-meta">
 							<div class="wah-chat-name">${chat.is_pinned ? " 📌" : ""}${chat.is_starred ? " ⭐" : ""} ${esc(name)}</div>
-							<div class="wah-chat-preview">${ticks} ${esc(preview)}</div>
+							<div class="wah-chat-preview">${ticks} ${esc(preview)}${assignChip}</div>
 						</div>
 						<div class="wah-chat-side">
 							<div class="wah-chat-time ${chat.unread_count ? "unread" : ""}">${esc(fmtTime(chat.last_time))}</div>
@@ -1353,13 +1359,30 @@
 				return;
 			}
 			const state = (this.conversation && this.conversation.state) || {};
+			const assignedTo = (this.conversation && this.conversation.assigned_to) || state.assigned_to || "";
 			const items = [
 				{ label: state.is_pinned ? __("Unpin") : __("Pin"), field: "is_pinned", value: state.is_pinned ? 0 : 1 },
 				{ label: state.is_starred ? __("Unstar") : __("Star"), field: "is_starred", value: state.is_starred ? 0 : 1 },
 				{ label: state.is_muted ? __("Unmute") : __("Mute"), field: "is_muted", value: state.is_muted ? 0 : 1 },
 				{ label: state.is_archived ? __("Unarchive") : __("Archive"), field: "is_archived", value: state.is_archived ? 0 : 1 },
-				{ label: __("Assign to…"), action: () => this.openAssignDialog() },
 			];
+			if (this.mode === "whatsapp") {
+				if (assignedTo !== frappe.session.user) {
+					items.push({
+						label: __("Assign to me"),
+						action: () => this.setState({ assigned_to: frappe.session.user }),
+					});
+				}
+				items.push({ label: __("Assign to…"), action: () => this.openAssignDialog() });
+				if (assignedTo) {
+					items.push({
+						label: __("Unassign"),
+						action: () => this.setState({ assigned_to: "" }),
+					});
+				}
+			} else {
+				items.push({ label: __("Assign to…"), action: () => this.openAssignDialog() });
+			}
 			if (this.mode === "whatsapp") {
 				items.push({ label: __("Link contact…"), action: () => this.openLinkDialog() });
 				items.push({ label: __("Send template…"), action: () => this.openTemplateDialog() });

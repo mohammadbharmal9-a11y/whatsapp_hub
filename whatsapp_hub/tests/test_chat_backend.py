@@ -217,18 +217,62 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		frappe.db.sql("DELETE FROM `tabWA Hub Chat State` WHERE phone = %s", (phone,))
 		_insert_incoming(phone, "Pool message")
 
-		# Unassigned chats are visible to the whole hub pool.
+		# New policy: unassigned chats are manager-only (not shared pool).
 		frappe.set_user(USER3)
+		self.assertFalse(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+		with self.assertRaises(frappe.PermissionError):
+			hub_chat.get_whatsapp_conversation(phone)
+		# Manager can see + assign it.
+		frappe.set_user("Administrator")
 		self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
 		hub_chat.set_chat_state(mode="whatsapp", phone=phone, assigned_to=USER1)
 
-		# A different hub user can no longer see it; assignee + manager can.
+		# A different user can no longer see it; assignee + manager can.
 		frappe.set_user(USER2)
 		self.assertFalse(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
 		frappe.set_user(USER1)
 		self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
 		frappe.set_user("Administrator")
 		self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+
+	def test_every_user_can_open_hub_assigned_only(self):
+		# A regular user WITHOUT the WhatsApp Hub User role can still use Hub,
+		# but only sees WhatsApp chats assigned to them.
+		phone = "919876543280"
+		frappe.set_user("Administrator")
+		frappe.db.sql("DELETE FROM `tabWA Hub Chat State` WHERE phone = %s", (phone,))
+		_insert_incoming(phone, "Assigned only message")
+		hub_chat.set_chat_state(mode="whatsapp", phone=phone, assigned_to=USER3)
+		# USER3 has the Hub role in fixtures via _ensure_user; strip it to prove
+		# role-less access still works for assigned chats.
+		frappe.db.delete("Has Role", {"parent": USER3, "parenttype": "User", "role": "WhatsApp Hub User"})
+		try:
+			frappe.set_user(USER3)
+			hub_chat.ensure_hub_access()  # must not throw for logged-in users
+			self.assertTrue(any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp")))
+			conv = hub_chat.get_whatsapp_conversation(phone)
+			self.assertEqual(conv["messages"][-1]["message"], "Assigned only message")
+			# Other phones' unassigned chats stay hidden.
+			other = "919876543281"
+			frappe.set_user("Administrator")
+			_insert_incoming(other, "Unassigned other")
+			frappe.set_user(USER3)
+			self.assertFalse(any(c["phone"] == other for c in hub_chat.get_chats(mode="whatsapp")))
+		finally:
+			if not frappe.db.exists(
+				"Has Role", {"parent": USER3, "parenttype": "User", "role": "WhatsApp Hub User"}
+			):
+				frappe.get_doc(
+					{
+						"doctype": "Has Role",
+						"parent": USER3,
+						"parentfield": "roles",
+						"parenttype": "User",
+						"role": "WhatsApp Hub User",
+					}
+				).insert(ignore_permissions=True)
+			frappe.clear_cache(user=USER3)
+			frappe.db.commit()
 
 	def test_search_contacts_finds_lead(self):
 		frappe.set_user("Administrator")
@@ -261,7 +305,10 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		# insert a duplicate state_key ("State Key must be unique").
 		phone = "919876543221"  # dedicated number (seed data owns PHONE)
 		frappe.set_user("Administrator")
+		frappe.db.sql("DELETE FROM `tabWA Hub Chat State` WHERE phone = %s", (phone,))
 		_insert_incoming(phone, "State reuse check")
+		# Non-managers need assignment before state changes (new policy).
+		hub_chat.set_chat_state(mode="whatsapp", phone=phone, assigned_to=USER1)
 		frappe.set_user(USER1)
 		hub_chat.set_chat_state(mode="whatsapp", phone=phone, is_pinned=1)
 		hub_chat.mark_whatsapp_read(phone)  # used to throw unique error
@@ -312,7 +359,9 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 			doc.status = "Success"
 			doc.message_id = f"wamid.bcast.{frappe.generate_hash(length=4)}"
 
-		frappe.set_user(USER1)
+		# Broadcast as manager: non-managers may only send to chats assigned
+		# to them, so pool broadcasts are a manager action under the new policy.
+		frappe.set_user("Administrator")
 		with patch.object(WhatsAppMessage, "send_outgoing", fake_send_outgoing):
 			result = hub_chat.create_whatsapp_broadcast(
 				"Test Broadcast",
@@ -323,14 +372,15 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 					{"phone": assigned, "contact_name": "Assigned Person"},
 				],
 			)
+		# As Administrator: recent + assigned both send; old is window-skipped.
 		self.assertEqual(result["total_count"], 3)
-		self.assertEqual(result["sent_count"], 1)
+		self.assertEqual(result["sent_count"], 2)
 		self.assertEqual(result["skipped_count"], 1)
-		self.assertEqual(result["failed_count"], 1)
+		self.assertEqual(result["failed_count"], 0)
 		status_by_phone = {row["phone"]: row["status"] for row in result["members"]}
 		self.assertEqual(status_by_phone[recent], "Sent")
 		self.assertEqual(status_by_phone[old], "Skipped")
-		self.assertEqual(status_by_phone[assigned], "Failed")
+		self.assertEqual(status_by_phone[assigned], "Sent")
 		self.assertTrue(
 			frappe.db.exists("WhatsApp Message", {"type": "Outgoing", "to": recent})
 		)

@@ -318,6 +318,18 @@ _Last updated: 2026-12-19_
       frappe/payments/erpnext/hrms/india_compliance/frappe_whatsapp/crm/
       whatsapp_chat/wa_crm_bridge. No existing app was removed or altered.
 
+- [x] 2026-12-25 — **Access policy changed per user request**: every logged-in
+      Desk user can now open WhatsApp Hub (Page roles emptied; `ensure_hub_access`
+      only rejects Guest). WhatsApp visibility is now **assigned-only for
+      non-managers** (unassigned = System-Manager-only; managers see all).
+      Assignment itself is open to any logged-in user (claim/hand-off),
+      state changes still require manager-or-assignee. Chat list shows
+      👤 assignee / “Unassigned” chips; menu gains Assign-to-me/Unassign.
+      Also hardened page-cache self-heal (max 2 reloads, 60s apart — a dev
+      rebuild race 404-looped once). **Tests 18/18.** Verified: role-less user
+      opens Hub with 0 chats; hub1 sees no WhatsApp chats (none assigned) but
+      team chats normally; erterp migrated.
+
 ### In progress
 
 - [ ] VPS **production** verification — Phase 2 install done; next: grant
@@ -367,4 +379,5 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-21 | First lifecycle uninstall aborted: `LinkExistsError: You can disable this Role instead of deleting it`; export file was `{}` | Roles held by users can't be deleted; export guard used `table_exists(scrub(doctype))` which never matches `tabwa_hub_*` names | before_uninstall: remove Has Role rows, disable (not delete) the role, re-enable on reinstall path via after_install only-if-missing; export gated on DocType existence. Lifecycle re-test passed (75 records exported, clean drop, 14/14 after reinstall) | whatsapp_hub/uninstall.py, dev-setup/lifecycle-test.sh |
 | 2026-12-23 | Test `test_team_direct_chat_flow` failed after adding search test (unread 2 ≠ 1) | New search test ran first (alphabetical) and left an unread message in the shared USER1↔USER2 room | Flow test now baselines with mark-read first and asserts by message name instead of absolute counts | whatsapp_hub/tests/test_chat_backend.py |
 | 2026-12-25 | “Resource not available/not permitted” continuously on refresh, no navigation out (user report) | Frappe caches classic Page docs in localStorage (`_page:whatsapp-hub`); a transient 403 (restart/role-not-yet-granted) poisons it and replays forever; bubble access was checked only once | Page JS drops poisoned cache (missing/foreign script) + single reload; bubble re-checks access every 60s and self-removes (+closes drawer) on failure. Browser-verified both paths | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/whatsapp_hub.js, public/js/whatsapp_hub.bundle.js |
+| 2026-12-25 | Blank-page reload loop after asset rebuild (dev only) | Desk HTML referenced mid-rebuild hashed bundles (`*.bundle.<hash>.js/css` 404) while watcher rewrote files; page self-heal reload amplified it | Self-heal capped (max 2 reloads, ≥60s apart, counter reset on healthy load); production `bench build` has no watcher race. Verified recovery | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/whatsapp_hub.js |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

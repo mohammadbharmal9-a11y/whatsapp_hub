@@ -565,6 +565,14 @@
 	min-height: 0;
 }
 
+.wah-unassigned {
+	color: #b58900;
+	font-weight: 600;
+}
+.wah-dark .wah-unassigned {
+	color: #ffd60a;
+}
+
 /* ---------- search ---------- */
 .wah-results-head {
 	padding: 10px 14px 4px;

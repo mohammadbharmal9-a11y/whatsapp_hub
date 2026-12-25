@@ -5,14 +5,7 @@
  "module": "WhatsApp Hub",
  "name": "whatsapp-hub",
  "page_name": "whatsapp-hub",
- "roles": [
-  {
-   "role": "System Manager"
-  },
-  {
-   "role": "WhatsApp Hub User"
-  }
- ],
+ "roles": [],
  "script": null,
  "shared_page": 0,
  "standard": "Yes",

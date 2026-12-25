@@ -65,12 +65,16 @@ def _ts(value):
 
 
 def ensure_hub_access():
-	roles = set(frappe.get_roles(frappe.session.user))
-	if not roles.intersection(HUB_ROLES):
-		frappe.throw(
-			_("You do not have access to WhatsApp Hub. Ask an administrator to grant the WhatsApp Hub User role."),
-			frappe.PermissionError,
-		)
+	"""Hub is open to every logged-in Desk user.
+
+	Visibility is enforced per-chat instead (see _can_access_whatsapp):
+	non-managers only see WhatsApp chats assigned to them; System Managers
+	see everything. Guests are still rejected. HUB_ROLES are retained for
+	backwards compatibility (existing grants keep working).
+	"""
+	user = frappe.session.user
+	if not user or user == "Guest":
+		frappe.throw(_("You do not have access to WhatsApp Hub."), frappe.PermissionError)
 
 
 # ---------------------------------------------------------------------------
@@ -193,10 +197,10 @@ def _wa_assignment_map():
 	"""Global assignment per phone: latest Hub assignment wins.
 
 	Fallbacks (read-only, sites upgraded from whatsapp_chat/wa_crm_bridge):
-	legacy WhatsApp Contact `email`. Visibility policy (shared inbox): an
-	unassigned WhatsApp chat is visible to every WhatsApp Hub user (incl.
-	the wa_crm_bridge pool). Once assigned, only assignee + System Managers
-	(and bridge-pool users for *unassigned* chats) can access it.
+	legacy WhatsApp Contact `email`. Visibility policy: every logged-in
+	Desk user can open WhatsApp Hub, but non-managers only see chats
+	assigned to them; System Managers see all chats (including
+	unassigned). Unassigned chats are manager-only until assigned.
 	"""
 	result = {}
 	rows = frappe.get_all(
@@ -230,22 +234,30 @@ def _is_system_manager(user=None):
 
 
 def _can_access_whatsapp(phone):
+	"""Strict assigned-only visibility for non-managers.
+
+	System Managers see every WhatsApp chat (assigned or not).
+	Everyone else only sees chats explicitly assigned to them
+	(including legacy WhatsApp Contact email assignments).
+	Unassigned chats are manager-only until assigned.
+	"""
 	if _is_system_manager():
 		return True
 	assigned = _assigned_for_phone(phone)
-	if not assigned:
-		# Shared pool: any Hub user (incl. wa_crm_bridge pool members who
-		# were granted the Hub role) may pick up unassigned chats.
-		return True
-	return assigned == frappe.session.user
+	return bool(assigned) and assigned == frappe.session.user
 
 
 def _ensure_whatsapp_access(phone):
 	ensure_hub_access()
 	if not _can_access_whatsapp(phone):
 		assigned = _assigned_for_phone(phone)
+		if assigned:
+			frappe.throw(
+				_("This chat is assigned to {0}. Only the assignee can access it.").format(assigned),
+				frappe.PermissionError,
+			)
 		frappe.throw(
-			_("This chat is assigned to {0}. Only the assignee can access it.").format(assigned),
+			_("This chat is not assigned yet. Only a System Manager can access unassigned chats."),
 			frappe.PermissionError,
 		)
 
@@ -401,8 +413,8 @@ def _whatsapp_chats(search="", filter_name="all"):
 
 	for row in rows:
 		phone = row.phone_norm
-		# Assigned chats are private to the assignee (+ System Managers).
-		if not is_manager and _assigned(phone) and _assigned(phone) != user:
+		# Non-managers only see chats assigned to them; managers see all.
+		if not is_manager and _assigned(phone) != user:
 			continue
 		state = states.get(phone) or {}
 		preview = strip_tags(row.message)
@@ -1218,7 +1230,7 @@ def search_messages(q="", mode="whatsapp", limit=30):
 	results = []
 	for row in rows:
 		phone = row.phone_norm
-		if not is_manager and _assigned(phone) and _assigned(phone) != frappe.session.user:
+		if not is_manager and _assigned(phone) != frappe.session.user:
 			continue
 		contact = contacts.get(phone[-10:]) if phone else None
 		name = row.profile_name or (contact["label"] if contact else None) or phone
@@ -1554,13 +1566,30 @@ def set_chat_state(
 	else:
 		phone = normalize_phone(phone)
 		previous_assigned = _assigned_for_phone(phone)
-		if (
+		# State changes (pin/star/mute/link) require chat access: manager, or
+		# the current assignee. Assignment itself is allowed for any logged-in
+		# user (so managers/staff can claim or hand off chats cleanly):
+		# assigning to self, unassigning, or manager reassign are all fine.
+		# Prevents pinning/linking someone else's private chat.
+		changing_assignment = assigned_to is not None
+		if not changing_assignment:
+			if previous_assigned and previous_assigned != frappe.session.user and not _is_system_manager():
+				frappe.throw(
+					_("This chat is assigned to {0}. Only the assignee can change it.").format(
+						previous_assigned
+					),
+					frappe.PermissionError,
+				)
+		elif (
 			previous_assigned
 			and previous_assigned != frappe.session.user
+			and assigned_to
+			and assigned_to != frappe.session.user
 			and not _is_system_manager()
 		):
+			# Taking someone else's chat by assigning it to a third person.
 			frappe.throw(
-				_("This chat is assigned to {0}. Only the assignee can change it.").format(
+				_("This chat is assigned to {0}. Only the assignee or a System Manager can reassign it.").format(
 					previous_assigned
 				),
 				frappe.PermissionError,

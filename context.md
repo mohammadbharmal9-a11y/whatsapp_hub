@@ -88,17 +88,19 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
    Employee (cell_number) and Contact** (Contact Phone child table).
    Linking itself is generic: `linked_doctype`/`linked_name` (Dynamic Link)
    can point at *any* DocType; search covers the main contact-like DocTypes.
-9. **Privacy / visibility (added 2026-12-19, user requirement — 10+ staff must
-   not read everything)**:
+9. **Privacy / visibility (updated 2026-12-25 per user: “give access to every
+   user, chats only which are assigned to you, only System Manager sees every
+   chat”)**:
+   - **Access:** every logged-in Desk user can open WhatsApp Hub (Page has no
+     role restriction; APIs reject only Guest). No per-user Hub role grant needed.
    - Team chats: participants only — enforced in APIs *and* at DocType layer
      (`permission_query_conditions` + `has_permission` hooks), so founders'
-     1:1 or founder-only group chats are invisible to other staff in Desk too.
-   - WhatsApp chats (shared pool): **unassigned = visible to all Hub users;
-     once assigned, only the assignee + System Managers** can list/open/send.
-     Assignment is global per phone (latest assignment wins, assignee's own
-     state kept in sync). Internally each user's state row is keyed by an
-     auto-computed unique `state_key` (`Mode|user|phone-or-room`, set in
-     `validate()`, never entered by users) guaranteeing one row per user/chat.
+     1:1 or founder-only group chats are invisible to non-participants in Desk too.
+   - WhatsApp chats: **non-managers see/list/open/send only chats assigned to
+     them; System Managers see everything (including unassigned)**.
+     Unassigned chats are manager-only until assigned. Any logged-in user may
+     assign/unassign (claim/hand-off); state changes (pin/star/mute/link)
+     require manager-or-assignee. Assignment is global per phone (latest wins).
 10. **Mobile app path**: no separate codebase yet — v1.1 ships an installable
     **PWA** (manifest + icons in `public/images/`, "Add to WhatsApp Hub" on
     Android/desktop home screens, same responsive UI). A native wrapper

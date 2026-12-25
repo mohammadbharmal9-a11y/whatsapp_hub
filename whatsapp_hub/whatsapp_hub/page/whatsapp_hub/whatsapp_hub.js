@@ -13,10 +13,18 @@ try {
 		const cachedScript = parsed && parsed.docs && parsed.docs.script;
 		if (!cachedScript || !String(cachedScript).includes("whatsapp-hub")) {
 			localStorage.removeItem("_page:whatsapp-hub");
-			if (!window.__waHubCacheCleared) {
-				window.__waHubCacheCleared = true;
+			// Reload at most twice, never in a tight loop (e.g. if a rebuild
+			// is mid-flight and hashed assets 404): track last attempt time.
+			const lastHeal = Number(localStorage.getItem("_wa_hub_heal_at") || 0);
+			const healCount = Number(localStorage.getItem("_wa_hub_heal_count") || 0);
+			const now = Date.now();
+			if (healCount < 2 && now - lastHeal > 60000) {
+				localStorage.setItem("_wa_hub_heal_at", String(now));
+				localStorage.setItem("_wa_hub_heal_count", String(healCount + 1));
 				window.location.reload();
 			}
+		} else {
+			localStorage.removeItem("_wa_hub_heal_count");
 		}
 	}
 } catch (e) {
