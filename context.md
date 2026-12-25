@@ -157,7 +157,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
     from removed `whatsapp_chat` — read-only fallback for contact
     names/assignees, never written. Real app set also includes payments,
     hrms, india_compliance, print_designer, crm, workboard (+ indiamart
-    module) — none present in this bench yet.
+    module). Hub now: bridge-pool-aware visibility, legacy-contact fallback,
+    `CRM Lead` specs + `Lead.whatsapp_no` preference — installed+verified on
+    local `erterp.localhost` (206 real chats). Role grant note: use direct
+    `Has Role` inserts on this site (`add_roles` no-ops).
 
 ## Hard constraints
 

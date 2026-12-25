@@ -276,6 +276,19 @@ _Last updated: 2026-12-19_
       print_designer, crm, whatsapp_chat, workboard, wa_crm_bridge) — faithful
       local install test needs their exact repos/branches from the VPS.
 
+- [x] 2026-12-25 — **Erterp adaptation + local production replica**: cloned
+      payments/hrms/india_compliance/crm at exact VPS commits (crm local fix
+      `2d7e94f8` is NOT on GitHub — port separately); registered apps in
+      erterp site_config + `installed_apps` global; migrated `erterp_prod`;
+      **installed whatsapp_hub on erterp.localhost cleanly**. Hub changes for
+      real sites: bridge-pool-aware visibility, legacy `tabWhatsApp Contact`
+      read-only fallback (name + email assignee), `CRM Lead` in contact
+      specs, `Lead.whatsapp_no` preferred. Verified on real data:
+      206 chats resolved (CRM Lead names), Anil (bridge pool) sees all 206
+      pool chats / 143 unread after role grant. Note: `User.add_roles`
+      silently no-ops on this site — insert `Has Role` rows directly and
+      clear user cache. **Tests 17/17.**
+
 ### In progress
 
 - [ ] Get exact app clone commands/branches from VPS (`ls apps/`, `sites/apps.txt`,

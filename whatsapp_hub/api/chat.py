@@ -143,23 +143,86 @@ def _state_payload(state):
 # WhatsApp (external) chats
 # ---------------------------------------------------------------------------
 
-def _wa_assignment_map():
-	"""Global assignment per phone: latest non-empty assigned_to wins.
+def _table_exists(table):
+	return bool(
+		frappe.db.sql(
+			"SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s",
+			(table,),
+		)
+	)
 
-	Visibility policy (shared inbox): an unassigned WhatsApp chat is visible
-	to every WhatsApp Hub user (the pool). Once assigned, only the assignee
-	(and System Managers) can see/open/send in it.
+
+def _bridge_pool_users():
+	"""wa_crm_bridge shared-inbox pool (WA Assignment Settings), read-only.
+
+	On sites without that app/DocType this is simply empty.
 	"""
+	try:
+		if not frappe.db.exists("DocType", "WA Assignment Settings"):
+			return []
+		doc = frappe.get_single("WA Assignment Settings")
+		return [row.user for row in (doc.users or []) if getattr(row, "user", None)]
+	except Exception:
+		return []
+
+
+def _legacy_whatsapp_contact_map():
+	"""Orphaned tabWhatsApp Contact (removed whatsapp_chat app), read-only.
+
+	Returns last10 -> {label, email} for name/assignee fallback only.
+	Never writes to or deletes this table.
+	"""
+	result = {}
+	if not _table_exists("tabWhatsApp Contact"):
+		return result
+	rows = frappe.db.sql(
+		"SELECT contact_name, mobile_no, email FROM `tabWhatsApp Contact` LIMIT 2000",
+		as_dict=True,
+	)
+	for row in rows:
+		digits = normalize_phone(row.get("mobile_no"))
+		if digits and digits[-10:] not in result:
+			result[digits[-10:]] = {
+				"label": (row.get("contact_name") or "").strip() or digits,
+				"email": (row.get("email") or "").strip() or None,
+			}
+	return result
+
+
+def _wa_assignment_map():
+	"""Global assignment per phone: latest Hub assignment wins.
+
+	Fallbacks (read-only, sites upgraded from whatsapp_chat/wa_crm_bridge):
+	legacy WhatsApp Contact `email`. Visibility policy (shared inbox): an
+	unassigned WhatsApp chat is visible to every WhatsApp Hub user (incl.
+	the wa_crm_bridge pool). Once assigned, only assignee + System Managers
+	(and bridge-pool users for *unassigned* chats) can access it.
+	"""
+	result = {}
 	rows = frappe.get_all(
 		"WA Hub Chat State",
 		filters={"chat_mode": "WhatsApp", "assigned_to": ["is", "set"]},
 		fields=["phone", "assigned_to", "modified"],
 		order_by="modified desc",
 	)
-	result = {}
 	for row in rows:
 		result.setdefault(row.phone, row.assigned_to)
+
+	legacy = _legacy_whatsapp_contact_map()
+	for last10, info in legacy.items():
+		if info.get("email"):
+			# Keyed by full normalized phone in Hub rows; legacy table only
+			# stores mobile_no, so match by last-10 at lookup time instead.
+			result.setdefault(f"legacy:{last10}", info["email"])
 	return result
+
+
+def _assigned_for_phone(phone):
+	phone = normalize_phone(phone)
+	assignments = _wa_assignment_map()
+	if phone in assignments:
+		return assignments[phone]
+	return assignments.get(f"legacy:{phone[-10:]}") if phone else None
 
 
 def _is_system_manager(user=None):
@@ -169,14 +232,18 @@ def _is_system_manager(user=None):
 def _can_access_whatsapp(phone):
 	if _is_system_manager():
 		return True
-	assigned = _wa_assignment_map().get(normalize_phone(phone))
-	return not assigned or assigned == frappe.session.user
+	assigned = _assigned_for_phone(phone)
+	if not assigned:
+		# Shared pool: any Hub user (incl. wa_crm_bridge pool members who
+		# were granted the Hub role) may pick up unassigned chats.
+		return True
+	return assigned == frappe.session.user
 
 
 def _ensure_whatsapp_access(phone):
 	ensure_hub_access()
 	if not _can_access_whatsapp(phone):
-		assigned = _wa_assignment_map().get(normalize_phone(phone))
+		assigned = _assigned_for_phone(phone)
 		frappe.throw(
 			_("This chat is assigned to {0}. Only the assignee can access it.").format(assigned),
 			frappe.PermissionError,
@@ -184,9 +251,12 @@ def _ensure_whatsapp_access(phone):
 
 # Contact-like DocTypes searchable by phone, in priority order:
 # (doctype, label field, mobile field). Employee's mobile field is cell_number.
+# CRM Lead (frappe/crm, used by the site's CRM-link scripts) is matched when
+# that app/DocType exists; Lead prefers its custom whatsapp_no when present.
 CONTACT_SPECS = [
 	("Customer", "customer_name", "mobile_no"),
 	("Supplier", "supplier_name", "mobile_no"),
+	("CRM Lead", "lead_name", "mobile_no"),
 	("Lead", "lead_name", "mobile_no"),
 	("Employee", "employee_name", "cell_number"),
 ]
@@ -204,13 +274,23 @@ def _contact_map(phones):
 		return result
 
 	for doctype, label_field, mobile_field in CONTACT_SPECS:
-		conditions = " OR ".join([f"`{mobile_field}` LIKE %s"] * len(last10s))
-		rows = frappe.db.sql(
-			f"SELECT name, `{label_field}` AS label, `{mobile_field}` AS mobile "
-			f"FROM `tab{doctype}` WHERE ({conditions}) LIMIT 500",
-			tuple(f"%{digits}" for digits in last10s),
-			as_dict=True,
-		)
+		if not frappe.db.exists("DocType", doctype):
+			continue
+		# Lead.whatsapp_no (site custom field) wins over mobile_no when present.
+		fields_to_check = [mobile_field]
+		if doctype == "Lead" and frappe.db.has_column("Lead", "whatsapp_no"):
+			fields_to_check = ["whatsapp_no", "mobile_no"]
+		rows = []
+		for check_field in fields_to_check:
+			conditions = " OR ".join([f"`{check_field}` LIKE %s"] * len(last10s))
+			rows.extend(
+				frappe.db.sql(
+					f"SELECT name, `{label_field}` AS label, `{check_field}` AS mobile "
+					f"FROM `tab{doctype}` WHERE ({conditions}) LIMIT 500",
+					tuple(f"%{digits}" for digits in last10s),
+					as_dict=True,
+				)
+			)
 		for row in rows:
 			digits = normalize_phone(row.mobile)
 			if digits and digits[-10:] not in result:
@@ -238,6 +318,15 @@ def _contact_map(phones):
 		label = (row.label or "").strip() or row.name
 		if digits and digits[-10:] not in result:
 			result[digits[-10:]] = {"label": label, "doctype": "Contact", "name": row.name}
+
+	# Last fallback: orphaned WhatsApp Contact rows (removed whatsapp_chat).
+	for last10, info in _legacy_whatsapp_contact_map().items():
+		if last10 not in result:
+			result[last10] = {
+				"label": info["label"],
+				"doctype": "WhatsApp Contact (legacy)",
+				"name": last10,
+			}
 	return result
 
 
@@ -301,6 +390,11 @@ def _whatsapp_chats(search="", filter_name="all"):
 	contacts = _contact_map([row.phone_norm for row in rows])
 	assignments = _wa_assignment_map()
 	is_manager = _is_system_manager()
+
+	def _assigned(phone_value):
+		if phone_value in assignments:
+			return assignments[phone_value]
+		return assignments.get(f"legacy:{phone_value[-10:]}") if phone_value else None
 	now = now_datetime()
 	search_text = (search or "").strip().lower()
 	chats = []
@@ -308,7 +402,7 @@ def _whatsapp_chats(search="", filter_name="all"):
 	for row in rows:
 		phone = row.phone_norm
 		# Assigned chats are private to the assignee (+ System Managers).
-		if not is_manager and assignments.get(phone) and assignments[phone] != user:
+		if not is_manager and _assigned(phone) and _assigned(phone) != user:
 			continue
 		state = states.get(phone) or {}
 		preview = strip_tags(row.message)
@@ -338,7 +432,7 @@ def _whatsapp_chats(search="", filter_name="all"):
 			"in_window": 1 if window_expires_at and window_expires_at > now else 0,
 			"window_expires_at": _ts(window_expires_at),
 			**_state_payload(state if state else None),
-			"assigned_to": assignments.get(phone) or (state.get("assigned_to") if state else None),
+			"assigned_to": _assigned(phone) or (state.get("assigned_to") if state else None),
 		}
 
 		if search_text and search_text not in (chat["name"] or "").lower() and search_text not in phone:
@@ -1115,11 +1209,16 @@ def search_messages(q="", mode="whatsapp", limit=30):
 	)
 	assignments = _wa_assignment_map()
 	is_manager = _is_system_manager()
+
+	def _assigned(phone_value):
+		if phone_value in assignments:
+			return assignments[phone_value]
+		return assignments.get(f"legacy:{phone_value[-10:]}") if phone_value else None
 	contacts = _contact_map([row.phone_norm for row in rows])
 	results = []
 	for row in rows:
 		phone = row.phone_norm
-		if not is_manager and assignments.get(phone) and assignments[phone] != frappe.session.user:
+		if not is_manager and _assigned(phone) and _assigned(phone) != frappe.session.user:
 			continue
 		contact = contacts.get(phone[-10:]) if phone else None
 		name = row.profile_name or (contact["label"] if contact else None) or phone
@@ -1454,7 +1553,7 @@ def set_chat_state(
 		state = get_or_create_state(frappe.session.user, "Team", room=room)
 	else:
 		phone = normalize_phone(phone)
-		previous_assigned = _wa_assignment_map().get(phone)
+		previous_assigned = _assigned_for_phone(phone)
 		if (
 			previous_assigned
 			and previous_assigned != frappe.session.user
@@ -1562,22 +1661,28 @@ def search_contacts(mode="whatsapp", q=""):
 			)
 
 	for doctype, label_field, mobile_field in CONTACT_SPECS:
-		filters = {mobile_field: ["is", "set"]}
-		or_filters = {}
-		if q:
-			or_filters = {
-				label_field: ["like", f"%{q}%"],
-				mobile_field: ["like", f"%{q}%"],
-			}
-		for row in frappe.get_all(
-			doctype,
-			filters=filters,
-			or_filters=or_filters,
-			fields=["name", label_field, mobile_field],
-			order_by=f"{label_field} asc",
-			limit=10,
-		):
-			_add(row.get(label_field) or row.name, row.get(mobile_field), row.get(mobile_field), doctype, row.name)
+		if not frappe.db.exists("DocType", doctype):
+			continue
+		check_fields = [mobile_field]
+		if doctype == "Lead" and frappe.db.has_column("Lead", "whatsapp_no"):
+			check_fields = ["whatsapp_no", "mobile_no"]
+		for check_field in check_fields:
+			filters = {check_field: ["is", "set"]}
+			or_filters = {}
+			if q:
+				or_filters = {
+					label_field: ["like", f"%{q}%"],
+					check_field: ["like", f"%{q}%"],
+				}
+			for row in frappe.get_all(
+				doctype,
+				filters=filters,
+				or_filters=or_filters,
+				fields=["name", label_field, check_field],
+				order_by=f"{label_field} asc",
+				limit=10,
+			):
+				_add(row.get(label_field) or row.name, row.get(check_field), row.get(check_field), doctype, row.name)
 
 	# Contact phone numbers live in the Contact Phone child table.
 	if q:

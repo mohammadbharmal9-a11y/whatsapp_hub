@@ -83,6 +83,14 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		_ensure_user(USER1, "Hub One")
 		_ensure_user(USER2, "Hub Two")
 		_ensure_user(USER3, "Hub Three Outsider")
+		# Tests run in alphabetical order and share committed seed data;
+		# clear any assignment/state left by earlier runs on shared phones.
+		if frappe.db.table_exists("tabwa_hub_chat_state"):
+			frappe.db.sql(
+				"DELETE FROM `tabWA Hub Chat State` WHERE phone IN (%s, %s, %s, %s, %s)",
+				(PHONE, OLD_PHONE, "919876543220", "919876543221", "919876543270"),
+			)
+			frappe.db.commit()
 		cls.account = _ensure_whatsapp_account()
 		if not frappe.db.exists("Language", "en"):
 			frappe.get_doc(
@@ -180,6 +188,8 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 	def test_chat_state_pin_and_assign(self):
 		phone = "919876543220"  # dedicated number (seed data owns PHONE)
 		frappe.set_user("Administrator")
+		# Clear leftovers from previous suite runs (shared committed DB).
+		frappe.db.sql("DELETE FROM `tabWA Hub Chat State` WHERE phone = %s", (phone,))
 		_insert_incoming(phone, "Message to pin")
 		frappe.set_user(USER1)
 		state = hub_chat.set_chat_state(
@@ -204,6 +214,7 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 	def test_whatsapp_visibility_pool_and_manager(self):
 		phone = "919876543212"
 		frappe.set_user("Administrator")
+		frappe.db.sql("DELETE FROM `tabWA Hub Chat State` WHERE phone = %s", (phone,))
 		_insert_incoming(phone, "Pool message")
 
 		# Unassigned chats are visible to the whole hub pool.
@@ -426,6 +437,53 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		wa = hub_chat.search_conversation_messages(mode="whatsapp", key=phone, q="invoice")
 		self.assertGreaterEqual(wa["total"], 2)
 		self.assertEqual(wa["matches"][0]["text"], "Old invoice from last year")
+
+	def test_legacy_whatsapp_contact_fallback(self):
+		# Simulates the orphaned tabWhatsApp Contact from removed whatsapp_chat:
+		# Hub must read name/assignee from it (read-only) when no ERPNext
+		# contact matches, and must respect its email as the assignee.
+		phone = "919876543270"
+		frappe.db.commit()
+		# DDL causes implicit commit in MariaDB — use sql_ddl outside the test txn.
+		frappe.db.sql_ddl("DROP TABLE IF EXISTS `tabWhatsApp Contact`")
+		frappe.db.sql_ddl(
+			"""
+			CREATE TABLE `tabWhatsApp Contact` (
+				name varchar(140) PRIMARY KEY,
+				contact_name varchar(140),
+				mobile_no varchar(140),
+				email varchar(140),
+				last_message longtext
+			)
+			"""
+		)
+		frappe.db.sql(
+			"INSERT INTO `tabWhatsApp Contact` (name, contact_name, mobile_no, email) VALUES (%s, %s, %s, %s)",
+			("legacy-1", "Legacy Person", phone, USER2),
+		)
+		frappe.db.commit()
+		try:
+			contact = hub_chat._contact_map([phone]).get(phone[-10:])
+			self.assertEqual(contact["label"], "Legacy Person")
+			self.assertEqual(hub_chat._assigned_for_phone(phone), USER2)
+
+			frappe.set_user("Administrator")
+			_insert_incoming(phone, "Legacy Person")
+			frappe.set_user(USER1)
+			self.assertFalse(
+				any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp"))
+			)
+			frappe.set_user(USER2)
+			self.assertTrue(
+				any(c["phone"] == phone for c in hub_chat.get_chats(mode="whatsapp"))
+			)
+		finally:
+			# Clean Hub states created by this test so other tests reusing
+			# PHONE/USER2 are not polluted by the legacy assignment.
+			frappe.db.sql("DELETE FROM `tabWA Hub Chat State` WHERE phone = %s", (phone,))
+			frappe.db.commit()
+			frappe.db.sql_ddl("DROP TABLE IF EXISTS `tabWhatsApp Contact`")
+			frappe.db.commit()
 
 	def test_templates_listed(self):
 		frappe.set_user("Administrator")
