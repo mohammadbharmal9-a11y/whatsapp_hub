@@ -308,12 +308,15 @@ _Last updated: 2026-12-19_
       `develop 8fd2ea9`, whatsapp_chat `afed1fa` (unused); 240G free.
       Install will be user-run copy-paste, phase-gated (backup → get-app →
       install → migrate/build/restart → role grants → Meta test).
+- [x] 2026-12-25 — **Production backup completed by user** on the VPS
+      (`bench --site erterp backup --with-files` in `/home/ert/frappe-bench`);
+      user confirmed “its done lets move ahead”. Proceeding to get-app/install
+      phase; `whatsapp_chat` untouched for now.
 
 ### In progress
 
-- [ ] VPS **production** install (no staging exists) — Phase 0 done; next:
-      backup, then `deploy/install-prod.sh erterp` equivalents manually,
-      verifying each phase output before proceeding.
+- [ ] VPS **production** install (no staging exists) — Phase 0 + backup done;
+      next: get-app → install-app → migrate/build/restart, verifying output.
 
 ### Errors encountered
 
@@ -322,9 +325,8 @@ _Last updated: 2026-12-19_
 
 ### Next actions
 
-1. VPS Phase 1: full site backup (`bench --site erterp backup --with-files`)
-   and confirm backup files exist.
-2. VPS Phase 2: `bench get-app` whatsapp_hub, install-app, migrate, build,
+1. ~~VPS Phase 1 backup~~ — done 2026-12-25 (user-confirmed).
+2. VPS Phase 2 (now): `bench get-app` whatsapp_hub, install-app, migrate, build,
    restart; grant `WhatsApp Hub User` via direct Has Role rows; Meta test.
 
 ## Error & solution log
