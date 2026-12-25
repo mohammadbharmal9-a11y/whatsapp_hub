@@ -200,5 +200,7 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   (53a39ca), Payments 9e842a4, CRM 16.0.3 local fix 2d7e94f, wa_crm_bridge
   develop 8fd2ea9, whatsapp_chat afed1fa (unused, to remove cleanly later);
   disk 240G free. Production install is user-run copy-paste, phase-gated.
+  **Installed 2026-12-25**: `whatsapp_hub 0.0.1 version-16` now appears in
+  `bench --site erterp list-apps` with all existing apps unchanged.
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
   for the audit, not blocking since we are building fresh.

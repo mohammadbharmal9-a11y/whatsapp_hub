@@ -312,11 +312,17 @@ _Last updated: 2026-12-19_
       (`bench --site erterp backup --with-files` in `/home/ert/frappe-bench`);
       user confirmed “its done lets move ahead”. Proceeding to get-app/install
       phase; `whatsapp_chat` untouched for now.
+- [x] 2026-12-25 — **WhatsApp Hub installed on production `erterp`**: user ran
+      get-app/install/migrate/build/restart; `bench --site erterp list-apps`
+      now shows `whatsapp_hub 0.0.1 version-16` alongside unchanged
+      frappe/payments/erpnext/hrms/india_compliance/frappe_whatsapp/crm/
+      whatsapp_chat/wa_crm_bridge. No existing app was removed or altered.
 
 ### In progress
 
-- [ ] VPS **production** install (no staging exists) — Phase 0 + backup done;
-      next: get-app → install-app → migrate/build/restart, verifying output.
+- [ ] VPS **production** verification — Phase 2 install done; next: grant
+      `WhatsApp Hub User` (direct Has Role method), open `/app/whatsapp-hub`,
+      Meta send/receive test, then clean `whatsapp_chat` removal.
 
 ### Errors encountered
 
@@ -326,8 +332,10 @@ _Last updated: 2026-12-19_
 ### Next actions
 
 1. ~~VPS Phase 1 backup~~ — done 2026-12-25 (user-confirmed).
-2. VPS Phase 2 (now): `bench get-app` whatsapp_hub, install-app, migrate, build,
-   restart; grant `WhatsApp Hub User` via direct Has Role rows; Meta test.
+2. ~~VPS Phase 2 get-app/install/migrate/build/restart~~ — done 2026-12-25;
+   `list-apps` shows whatsapp_hub installed, others unchanged.
+3. VPS Phase 3 (now): grant `WhatsApp Hub User` via direct Has Role rows;
+   open `/app/whatsapp-hub`; Meta send/receive + template test.
 
 ## Error & solution log
 
