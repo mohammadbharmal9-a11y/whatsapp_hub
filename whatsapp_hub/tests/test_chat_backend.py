@@ -541,3 +541,42 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 		match = [t for t in templates if t["template_name"] == "wa_hub_hello_test"]
 		self.assertTrue(match)
 		self.assertEqual(match[0]["param_count"], 1)
+
+	def test_state_write_retries_conflict(self):
+		attempts = {"count": 0}
+
+		def flaky():
+			attempts["count"] += 1
+			if attempts["count"] < 3:
+				raise frappe.QueryDeadlockError(
+					1020, "Record has changed since last read in table 'tabWA Hub Chat State'"
+				)
+			return "ok"
+
+		with (
+			patch.object(hub_chat.time, "sleep", lambda *_args: None),
+			patch.object(frappe.db, "rollback", lambda *_args, **_kwargs: None),
+		):
+			self.assertEqual(hub_chat._run_state_write(flaky), "ok")
+		self.assertEqual(attempts["count"], 3)
+
+	def test_mark_read_swallows_persistent_conflict(self):
+		# A concurrent state write must never surface the 409 deadlock toast
+		# during mark-read (it used to appear right after sending a template).
+		frappe.set_user("Administrator")
+		try:
+			with (
+				patch.object(
+					hub_chat,
+					"_run_state_write",
+					side_effect=frappe.QueryDeadlockError(
+						1020, "Record has changed since last read in table 'tabWA Hub Chat State'"
+					),
+				),
+				patch.object(frappe.db, "rollback", lambda *_args, **_kwargs: None),
+				patch.object(frappe, "log_error", lambda *_args, **_kwargs: None),
+			):
+				result = hub_chat.mark_whatsapp_read(PHONE)
+			self.assertEqual(result, {"phone": PHONE, "unread_count": 0})
+		finally:
+			frappe.set_user("Administrator")

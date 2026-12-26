@@ -332,6 +332,23 @@ _Last updated: 2026-12-19_
       opens Hub with 0 chats; hub1 sees no WhatsApp chats (none assigned) but
       team chats normally; erterp migrated.
 
+- [x] 2026-12-26 — **Fixed VPS “concurrent conflicting request” error on
+      template send** (reported by user; error text appears twice). Root
+      cause: not the template insert itself — `loadWhatsappConversation` +
+      realtime refresh + post-send refresh fire overlapping
+      `mark_whatsapp_read` calls; concurrent saves of the same
+      `WA Hub Chat State` row hit MariaDB 1020/1213 (`QueryDeadlockError`,
+      HTTP 409) which Desk displays as “Server failed to process this request
+      because of a concurrent conflicting request.” Reproduced locally with
+      two workers (18 deadlocks each), fixed: `_run_state_write` retries
+      idempotent state writes on 1020/1062/1213 (rollback + backoff);
+      `mark_whatsapp_read` / `mark_team_read` swallow persistent conflicts
+      (never toast for best-effort read marking); `set_chat_state` retried;
+      frontend dedupes in-flight mark-read calls and only marks when unread
+      exists; template dialog single-flight disables Send while Meta request
+      is in flight. Re-ran two-worker repro: 0 errors/0 deadlocks, 0 error
+      logs logged, state updated. **Tests 20/20**; version bumped **0.1.1**;
+      local test.localhost + erterp.localhost migrated (show 0.1.1).
 - [x] 2026-12-26 — **Local server restarted at user request (service-only, no
       watchdog task)**: `systemctl enable --now whatsapp-hub-bench.service`
       + background WSL sleep-holder (short calls let the VM idle-sleep →
@@ -395,5 +412,6 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-21 | First lifecycle uninstall aborted: `LinkExistsError: You can disable this Role instead of deleting it`; export file was `{}` | Roles held by users can't be deleted; export guard used `table_exists(scrub(doctype))` which never matches `tabwa_hub_*` names | before_uninstall: remove Has Role rows, disable (not delete) the role, re-enable on reinstall path via after_install only-if-missing; export gated on DocType existence. Lifecycle re-test passed (75 records exported, clean drop, 14/14 after reinstall) | whatsapp_hub/uninstall.py, dev-setup/lifecycle-test.sh |
 | 2026-12-23 | Test `test_team_direct_chat_flow` failed after adding search test (unread 2 ≠ 1) | New search test ran first (alphabetical) and left an unread message in the shared USER1↔USER2 room | Flow test now baselines with mark-read first and asserts by message name instead of absolute counts | whatsapp_hub/tests/test_chat_backend.py |
 | 2026-12-25 | “Resource not available/not permitted” continuously on refresh, no navigation out (user report) | Frappe caches classic Page docs in localStorage (`_page:whatsapp-hub`); a transient 403 (restart/role-not-yet-granted) poisons it and replays forever; bubble access was checked only once | Page JS drops poisoned cache (missing/foreign script) + single reload; bubble re-checks access every 60s and self-removes (+closes drawer) on failure. Browser-verified both paths | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/whatsapp_hub.js, public/js/whatsapp_hub.bundle.js |
+| 2026-12-26 | VPS template send shows “Server failed to process this request because of a concurrent conflicting request. Please try again.” (twice) | Overlapping `mark_whatsapp_read`/`mark_team_read` requests race on the same `WA Hub Chat State` row (MariaDB 1020 ER_CHECKREAD → QueryDeadlockError → Desk 409 toast); template dialog also had no in-flight guard | Retry idempotent state writes (`_run_state_write`, rollback+backoff on 1020/1062/1213); mark-read APIs swallow persistent conflicts + log; frontend dedupes in-flight mark-read and skips when no unread; template dialog disables Send while request is in flight; bump 0.1.1; tests 20/20 (incl. retry + swallow tests); local two-worker repro went 36 deadlocks → 0 | whatsapp_hub/api/chat.py, whatsapp_hub/public/js/whatsapp_hub.bundle.js, whatsapp_hub/tests/test_chat_backend.py, whatsapp_hub/__init__.py |
 | 2026-12-25 | Blank-page reload loop after asset rebuild (dev only) | Desk HTML referenced mid-rebuild hashed bundles (`*.bundle.<hash>.js/css` 404) while watcher rewrote files; page self-heal reload amplified it | Self-heal capped (max 2 reloads, ≥60s apart, counter reset on healthy load); production `bench build` has no watcher race. Verified recovery | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/whatsapp_hub.js |
 | 2026-12-19 | UI error `State Key must be unique` on the second state action for a chat (e.g. open/mark-read then Pin) | `get_or_create_state` used `db.exists(doctype, key)` treating the key as doc *name*; after autoname changed to `hash` names no longer equal keys, so existing rows were missed and re-inserted | Look up by `state_key` field via `_find_state_name()` (also in assignee-clearing path); drop `reqd` on state_key (computed in validate); regression test | whatsapp_hub/api/chat.py, wa_hub_chat_state.json, tests/test_chat_backend.py |

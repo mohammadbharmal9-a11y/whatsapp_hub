@@ -14,6 +14,7 @@ Per-user presentation state (pin/star/archive/mute/assign/link/read) lives in
 import html
 import json
 import re
+import time
 
 import frappe
 from frappe import _
@@ -84,6 +85,37 @@ def ensure_hub_access():
 def state_key(chat_mode, user, phone=None, room=None):
 	phone = normalize_phone(phone) if phone else None
 	return "|".join(part for part in [chat_mode, user, phone or room] if part)
+
+
+def _is_state_write_conflict(exc):
+	"""True for MariaDB deadlock / snapshot-conflict / duplicate-key errors.
+
+	Frappe maps MariaDB 1020 ("Record has changed since last read") and 1213
+	(deadlock) to QueryDeadlockError, which the Desk shows as
+	"Server failed to process this request because of a concurrent
+	conflicting request. Please try again."
+	"""
+	if isinstance(exc, (frappe.QueryDeadlockError, frappe.UniqueValidationError, frappe.DuplicateEntryError)):
+		return True
+	args = getattr(exc, "args", None)
+	return bool(args) and args[0] in (1020, 1062, 1213)
+
+
+def _run_state_write(fn, attempts=4):
+	"""Run an idempotent chat-state write, retrying transient conflicts.
+
+	Concurrent mark-read calls (e.g. realtime refresh + open conversation)
+	or parallel assignments on the same WA Hub Chat State row trigger
+	MariaDB 1020/1213. Roll back and retry the whole unit of work.
+	"""
+	for attempt in range(attempts):
+		try:
+			return fn()
+		except Exception as exc:
+			if not _is_state_write_conflict(exc) or attempt == attempts - 1:
+				raise
+			frappe.db.rollback()
+			time.sleep(0.05 * (attempt + 1))
 
 
 def _find_state_name(key):
@@ -690,9 +722,21 @@ def send_whatsapp_reaction(phone, message_id, emoji):
 def mark_whatsapp_read(phone):
 	phone = normalize_phone(phone)
 	_ensure_whatsapp_access(phone)
-	state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
-	state.last_read_at = now_datetime()
-	state.save(ignore_permissions=True)
+
+	def _mark():
+		state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
+		state.last_read_at = now_datetime()
+		state.save(ignore_permissions=True)
+
+	try:
+		_run_state_write(_mark)
+	except Exception as exc:
+		if not _is_state_write_conflict(exc):
+			raise
+		# Marking read is best-effort; never show a 409 deadlock toast for it.
+		frappe.db.rollback()
+		frappe.log_error("WhatsApp Hub: mark read state update failed", frappe.get_traceback())
+		return {"phone": phone, "unread_count": 0}
 
 	latest = frappe.db.sql(
 		f"""
@@ -1528,16 +1572,29 @@ def toggle_team_reaction(message, emoji):
 def mark_team_read(room):
 	participants = _ensure_room_access(room)
 	me = next((row for row in participants if row.user == frappe.session.user), None)
+
+	def _mark():
+		if me:
+			frappe.db.set_value("WA Hub Chat Participant", me.name, "last_seen_at", now_datetime())
+		state = get_or_create_state(frappe.session.user, "Team", room=room)
+		state.last_read_at = now_datetime()
+		state.save(ignore_permissions=True)
+
+	try:
+		_run_state_write(_mark)
+	except Exception as exc:
+		if not _is_state_write_conflict(exc):
+			raise
+		frappe.db.rollback()
+		frappe.log_error("WhatsApp Hub: team mark read state update failed", frappe.get_traceback())
+		return {"room": room, "unread_count": 0}
+
 	if me:
-		frappe.db.set_value("WA Hub Chat Participant", me.name, "last_seen_at", now_datetime())
 		for participant in participants:
 			if participant.user != frappe.session.user:
 				frappe.publish_realtime(
 					"wa_hub_seen", {"room": room, "user": frappe.session.user}, user=participant.user
 				)
-	state = get_or_create_state(frappe.session.user, "Team", room=room)
-	state.last_read_at = now_datetime()
-	state.save(ignore_permissions=True)
 	return {"room": room, "unread_count": 0}
 
 
@@ -1562,7 +1619,6 @@ def set_chat_state(
 	previous_assigned = None
 	if mode == "team":
 		_ensure_room_access(room)
-		state = get_or_create_state(frappe.session.user, "Team", room=room)
 	else:
 		phone = normalize_phone(phone)
 		previous_assigned = _assigned_for_phone(phone)
@@ -1594,7 +1650,6 @@ def set_chat_state(
 				),
 				frappe.PermissionError,
 			)
-		state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
 
 	def _to_int(value):
 		return 1 if str(value).lower() in ("1", "true", "yes") else 0
@@ -1623,26 +1678,33 @@ def set_chat_state(
 			updates["linked_doctype"], updates["linked_name"]
 		))
 
-	for field, value in updates.items():
-		setattr(state, field, value)
-	state.save(ignore_permissions=True)
+	def _apply():
+		if mode == "team":
+			state = get_or_create_state(frappe.session.user, "Team", room=room)
+		else:
+			state = get_or_create_state(frappe.session.user, "WhatsApp", phone=phone)
+		for field, value in updates.items():
+			setattr(state, field, value)
+		state.save(ignore_permissions=True)
 
-	# Keep the assignee's own state in sync so visibility checks and lists
-	# (which read the global assignment map / own state) stay consistent.
-	if mode != "team" and "assigned_to" in updates:
-		new_assignee = updates.get("assigned_to")
-		if previous_assigned and previous_assigned != new_assignee:
-			prev_key = state_key("WhatsApp", previous_assigned, phone=phone)
-			prev_name = _find_state_name(prev_key)
-			if prev_name:
-				prev_state = frappe.get_doc("WA Hub Chat State", prev_name)
-				prev_state.assigned_to = None
-				prev_state.save(ignore_permissions=True)
-		if new_assignee and new_assignee != frappe.session.user:
-			assignee_state = get_or_create_state(new_assignee, "WhatsApp", phone=phone)
-			assignee_state.assigned_to = new_assignee
-			assignee_state.save(ignore_permissions=True)
+		# Keep the assignee's own state in sync so visibility checks and lists
+		# (which read the global assignment map / own state) stay consistent.
+		if mode != "team" and "assigned_to" in updates:
+			new_assignee = updates.get("assigned_to")
+			if previous_assigned and previous_assigned != new_assignee:
+				prev_key = state_key("WhatsApp", previous_assigned, phone=phone)
+				prev_name = _find_state_name(prev_key)
+				if prev_name:
+					prev_state = frappe.get_doc("WA Hub Chat State", prev_name)
+					prev_state.assigned_to = None
+					prev_state.save(ignore_permissions=True)
+			if new_assignee and new_assignee != frappe.session.user:
+				assignee_state = get_or_create_state(new_assignee, "WhatsApp", phone=phone)
+				assignee_state.assigned_to = new_assignee
+				assignee_state.save(ignore_permissions=True)
+		return state
 
+	state = _run_state_write(_apply)
 	payload = _state_payload(state)
 	if mode != "team" and "assigned_to" in updates:
 		payload["assigned_to"] = updates.get("assigned_to")

@@ -125,6 +125,7 @@
 			this.activeKey = null;
 			this.conversation = null;
 			this.messages = [];
+			this._readInFlight = new Set();
 			this.templates = null;
 			this.pendingMedia = null;
 			this.typingTimer = null;
@@ -775,6 +776,21 @@
 			if (mark) mark.classList.add("current");
 		}
 
+		markReadSilently(mode, args, key) {
+			// Dedupe concurrent mark-read calls for the same chat (open + realtime
+			// refresh + post-send refresh racing on the same state row used to
+			// surface a deadlock/conflict toast). Errors are non-fatal.
+			if (!this._readInFlight) this._readInFlight = new Set();
+			const guardKey = `${mode}:${key}`;
+			if (this._readInFlight.has(guardKey)) return;
+			this._readInFlight.add(guardKey);
+			const method = mode === "team" ? "mark_team_read" : "mark_whatsapp_read";
+			apiCall(method, args)
+				.then(() => this.loadChats())
+				.catch(() => {})
+				.finally(() => this._readInFlight.delete(guardKey));
+		}
+
 		async loadWhatsappConversation(phone) {
 			let data;
 			try {
@@ -806,7 +822,13 @@
 			this.scrollMessagesToBottom();
 			this.conv.textarea.focus();
 			this.restoreDraft();
-			apiCall("mark_whatsapp_read", { phone }).then(() => this.loadChats()).catch(() => {});
+			const lastRead = (data.state && data.state.last_read_at) || "";
+			const hasUnreadIncoming = (data.messages || []).some(
+				(message) => !message.outgoing && (!lastRead || String(message.creation || "") > lastRead)
+			);
+			if (hasUnreadIncoming) {
+				this.markReadSilently("whatsapp", { phone }, phone);
+			}
 		}
 
 		async loadTeamConversation(room) {
@@ -831,7 +853,15 @@
 			this.scrollMessagesToBottom();
 			this.conv.textarea.focus();
 			this.restoreDraft();
-			apiCall("mark_team_read", { room }).then(() => this.loadChats()).catch(() => {});
+			const lastSeen = data.my_last_seen_at || "";
+			const hasUnreadMessages = (data.messages || []).some(
+				(message) =>
+					message.sender !== frappe.session.user &&
+					(!lastSeen || String(message.creation || "") > lastSeen)
+			);
+			if (hasUnreadMessages) {
+				this.markReadSilently("team", { room }, room);
+			}
 		}
 
 		applyWindowState() {
@@ -1435,6 +1465,7 @@
 				}
 				wrap.html(html);
 			};
+			let sending = false;
 			const dialog = new frappe.ui.Dialog({
 				title: __("Send WhatsApp template"),
 				fields: [
@@ -1455,13 +1486,23 @@
 				],
 				primary_action_label: __("Send template"),
 				primary_action: async () => {
+					// Meta sends are slow; ignore repeat clicks/Enter while in flight
+					// so the template is never double-posted.
+					if (sending) return;
 					const selected = this.templates.find(
 						(template) => template.name === dialog.$body.find(".wah-template-select").val()
 					);
+					if (!selected) {
+						frappe.msgprint(__("Please select a WhatsApp template."));
+						return;
+					}
 					const parameters = dialog.$body
 						.find(".wah-param")
 						.map((_, input) => input.value)
 						.get();
+					sending = true;
+					const $btn = dialog.get_primary_btn ? dialog.get_primary_btn() : null;
+					if ($btn && $btn.prop) $btn.prop("disabled", true);
 					try {
 						const sent = await apiCall("send_whatsapp_template", {
 							phone: this.activeKey,
@@ -1477,6 +1518,9 @@
 						this.loadWhatsappConversation(this.activeKey);
 					} catch {
 						/* toast shown */
+					} finally {
+						sending = false;
+						if ($btn && $btn.prop) $btn.prop("disabled", false);
 					}
 				},
 			});
@@ -1850,7 +1894,7 @@
 				this.upsertMessage(payload.message);
 				this.renderMessages();
 				this.scrollMessagesToBottom();
-				apiCall("mark_team_read", { room }).catch(() => {});
+				this.markReadSilently("team", { room }, room);
 			} else if (payload.message && payload.message.sender !== frappe.session.user) {
 				const chat = this.chats.find((entry) => entry.key === room);
 				if (!chat?.is_muted) {

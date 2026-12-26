@@ -213,6 +213,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   **Installed 2026-12-25**: `whatsapp_hub 0.0.1 version-16` now appears in
   `bench --site erterp list-apps` with all existing apps unchanged.
   **Updated to 0.1.0 same day** (everyone-access + assigned-only policy;
-  user confirmed new version shows on VPS).
+  user confirmed new version shows on VPS). **0.1.1 (2026-12-26)** fixes the
+  “concurrent conflicting request” 409 toast during template send: chat-state
+  writes are retried on MariaDB 1020/1213, mark-read APIs swallow persistent
+  conflicts, frontend dedupes in-flight mark-read calls and template dialog
+  is single-flight.
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
   for the audit, not blocking since we are building fresh.
