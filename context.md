@@ -43,8 +43,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   fallback — do NOT run it while the service owns the ports (bind clash).
   **STOPPED 2026-12-26 per user request** (watchdog popped PowerShell every
   minute): scheduled task removed, service stopped+disabled, WSL terminated.
-  To restart later: `dev-setup/install-watchdog.sh` (root) + re-register the
-  “WhatsApp Hub Watchdog” task (see progress.md), or just `bench-start.sh`.
+  **Restarted same day at user request — service-only (no watchdog task)**:
+  `systemctl enable --now whatsapp-hub-bench.service` inside WSL; verified
+  login HTTP 200 from Windows. Note: after `wsl --terminate`, Windows→WSL
+  localhost forwarding can lag a minute (inside-WSL curl 200 first).
 
 ## Decisions confirmed by user (2026-12-19)
 

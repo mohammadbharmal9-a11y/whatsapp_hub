@@ -332,6 +332,10 @@ _Last updated: 2026-12-19_
       opens Hub with 0 chats; hub1 sees no WhatsApp chats (none assigned) but
       team chats normally; erterp migrated.
 
+- [x] 2026-12-26 — **Local server restarted at user request (service-only, no
+      watchdog task)**: `systemctl enable --now whatsapp-hub-bench.service`;
+      cold-start after `wsl --terminate` needed a clean reset (stale dual
+      bench) + forwarding lag; verified login HTTP 200 from Windows.
 - [x] 2026-12-26 — **Local server stopped per user request** (watchdog kept
       opening PowerShell): killed running watchdog process, elevated removal
       of scheduled task “WhatsApp Hub Watchdog”, `systemctl stop+disable
