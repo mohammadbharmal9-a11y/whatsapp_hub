@@ -332,6 +332,12 @@ _Last updated: 2026-12-19_
       opens Hub with 0 chats; hub1 sees no WhatsApp chats (none assigned) but
       team chats normally; erterp migrated.
 
+- [x] 2026-12-26 — **Local server stopped per user request** (watchdog kept
+      opening PowerShell): killed running watchdog process, elevated removal
+      of scheduled task “WhatsApp Hub Watchdog”, `systemctl stop+disable
+      whatsapp-hub-bench.service`, cleared bench ports, `wsl --terminate`.
+      Verified: login HTTP 000, task gone. Restart path documented in context.md.
+
 ### In progress
 
 - [ ] VPS **production** verification — Phase 2 install done; next: grant

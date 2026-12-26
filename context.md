@@ -41,6 +41,10 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   Manual control: `sudo systemctl status|restart|stop whatsapp-hub-bench.service`;
   logs in `dev-setup/watchdog.log`. Manual `bench-start.sh` is now only a
   fallback — do NOT run it while the service owns the ports (bind clash).
+  **STOPPED 2026-12-26 per user request** (watchdog popped PowerShell every
+  minute): scheduled task removed, service stopped+disabled, WSL terminated.
+  To restart later: `dev-setup/install-watchdog.sh` (root) + re-register the
+  “WhatsApp Hub Watchdog” task (see progress.md), or just `bench-start.sh`.
 
 ## Decisions confirmed by user (2026-12-19)
 
