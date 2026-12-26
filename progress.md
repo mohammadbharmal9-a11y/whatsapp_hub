@@ -3,7 +3,7 @@
 Rule (user): **everything — builds, errors, solutions, decisions — is recorded
 in these three documents and kept updated at all times.**
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-26_
 
 ## Status: v1 BUILT + TESTED LOCALLY + PUSHED TO GITHUB — awaiting VPS details for staging install; user browser visual check of UI pending
 
@@ -377,6 +377,32 @@ _Last updated: 2026-12-19_
       of scheduled task “WhatsApp Hub Watchdog”, `systemctl stop+disable
       whatsapp-hub-bench.service`, cleared bench ports, `wsl --terminate`.
       Verified: login HTTP 000, task gone. Restart path documented in context.md.
+- [x] 2026-12-26 — **Quotation-submit template/PDF now saved and visible in
+      Hub** (user: after sending a template / submitting a quotation PDF they
+      could not see the message or file in the chat window). Root cause traced
+      to `frappe_whatsapp` `WhatsApp Notification` “Quotation Sending on
+      Submit” (After Submit → `Quotationwithfile-`, `attach_document_print=1`,
+      `header_type=DOCUMENT`): the Meta POST succeeds, then `notify()` reads
+      `components[0]["parameters"][i]["text"]` while component 0 is the
+      document header — `KeyError: 'text'` is logged in `WhatsApp
+      Notification Log` and the `WhatsApp Message` is never inserted, so Hub
+      has nothing to show; even when saved, `attach` was never populated.
+      Fixed with a non-invasive compatibility override in `whatsapp_hub`
+      (`override_doctype_class` for `WhatsApp Notification`,
+      `whatsapp_hub/overrides.py`): inserts an empty body component when a
+      template has no body fields, extracts the header document/image URL from
+      the outbound payload, and Hub’s `WhatsApp Message` `after_insert` hook
+      enriches the row with `attach` and readable rendered template body;
+      raw template-payload strings are also recognized for previews/bubbles;
+      PDF download URLs show a friendly `<name>.pdf` file card. Replica
+      `erterp.localhost` verified with real Quotation `SAL-QTN-2026-00299` +
+      mocked Meta success: notification log has success meta, `WhatsApp
+      Message` saved with `reference_doctype=Quotation`,
+      `reference_name=...00299`, template name/body and share-key PDF URL,
+      `get_whatsapp_conversation`/`get_chats` return template card + PDF file
+      card; test rows cleaned up. **Tests 22/22** (new header-document
+      notification regression test); version bumped **0.1.3**; local
+      test.localhost + erterp.localhost migrated.
 
 ### In progress
 
@@ -429,6 +455,7 @@ _(Append every error here with: date, symptom, root cause, fix, file changed.)_
 | 2026-12-21 | First lifecycle uninstall aborted: `LinkExistsError: You can disable this Role instead of deleting it`; export file was `{}` | Roles held by users can't be deleted; export guard used `table_exists(scrub(doctype))` which never matches `tabwa_hub_*` names | before_uninstall: remove Has Role rows, disable (not delete) the role, re-enable on reinstall path via after_install only-if-missing; export gated on DocType existence. Lifecycle re-test passed (75 records exported, clean drop, 14/14 after reinstall) | whatsapp_hub/uninstall.py, dev-setup/lifecycle-test.sh |
 | 2026-12-23 | Test `test_team_direct_chat_flow` failed after adding search test (unread 2 ≠ 1) | New search test ran first (alphabetical) and left an unread message in the shared USER1↔USER2 room | Flow test now baselines with mark-read first and asserts by message name instead of absolute counts | whatsapp_hub/tests/test_chat_backend.py |
 | 2026-12-25 | “Resource not available/not permitted” continuously on refresh, no navigation out (user report) | Frappe caches classic Page docs in localStorage (`_page:whatsapp-hub`); a transient 403 (restart/role-not-yet-granted) poisons it and replays forever; bubble access was checked only once | Page JS drops poisoned cache (missing/foreign script) + single reload; bubble re-checks access every 60s and self-removes (+closes drawer) on failure. Browser-verified both paths | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/whatsapp_hub.js, public/js/whatsapp_hub.bundle.js |
+| 2026-12-26 | After submitting a quotation / sending a template with a document header, the sent template and PDF do not appear in the Hub chat window | `frappe_whatsapp` `WhatsAppNotification.notify()` succeeds at the Meta POST but parses `components[0]` as body-parameter dicts; for DOCUMENT/IMAGE header templates component 0 is the header → `KeyError: 'text'` logged, `WhatsApp Message` never saved; header attachment URL was also never written to `attach` | Added `whatsapp_hub/overrides.py` + `override_doctype_class` for `WhatsApp Notification`: inject an empty body component for header-only templates and stash the header document/image URL; `on_whatsapp_message_insert` enriches notification rows with `attach` + rendered template body; detect raw template payloads in previews/bubbles; friendly PDF filename in file cards. Verified on replica with real Quotation + mocked Meta success; tests 22/22; bump 0.1.3 | whatsapp_hub/overrides.py, whatsapp_hub/hooks.py, whatsapp_hub/api/chat.py, whatsapp_hub/public/js/whatsapp_hub.bundle.js, whatsapp_hub/tests/test_chat_backend.py, whatsapp_hub/__init__.py |
 | 2026-12-26 | User cannot see template messages/documents sent to a number from the API number | API/CRM sends store `to` as 10-digit local number (`7990726622`) while webhook replies store `from` with country code (`917990726622`); Hub partitioned/queried by exact phone so old outgoing templates/docs formed a separate chat. Template bubbles showed only “Template message” | Group chats/conversation/search/state/assignment/realtime by last-10 digits with canonical longest variant (reusing legacy variant state rows); load template name+body with parameters for preview/bubbles; hide duplicate URL text for file cards; canonicalize send targets and active key. Replica: 206→190 chats, 16 split pairs merged; tests 21/21; bump 0.1.2 | whatsapp_hub/api/chat.py, public/js/whatsapp_hub.bundle.js, public/css/whatsapp_hub.bundle.css, tests/test_chat_backend.py, __init__.py |
 | 2026-12-26 | VPS template send shows “Server failed to process this request because of a concurrent conflicting request. Please try again.” (twice) | Overlapping `mark_whatsapp_read`/`mark_team_read` requests race on the same `WA Hub Chat State` row (MariaDB 1020 ER_CHECKREAD → QueryDeadlockError → Desk 409 toast); template dialog also had no in-flight guard | Retry idempotent state writes (`_run_state_write`, rollback+backoff on 1020/1062/1213); mark-read APIs swallow persistent conflicts + log; frontend dedupes in-flight mark-read and skips when no unread; template dialog disables Send while request is in flight; bump 0.1.1; tests 20/20 (incl. retry + swallow tests); local two-worker repro went 36 deadlocks → 0 | whatsapp_hub/api/chat.py, whatsapp_hub/public/js/whatsapp_hub.bundle.js, whatsapp_hub/tests/test_chat_backend.py, whatsapp_hub/__init__.py |
 | 2026-12-25 | Blank-page reload loop after asset rebuild (dev only) | Desk HTML referenced mid-rebuild hashed bundles (`*.bundle.<hash>.js/css` 404) while watcher rewrote files; page self-heal reload amplified it | Self-heal capped (max 2 reloads, ≥60s apart, counter reset on healthy load); production `bench build` has no watcher race. Verified recovery | whatsapp_hub/whatsapp_hub/page/whatsapp_hub/whatsapp_hub.js |

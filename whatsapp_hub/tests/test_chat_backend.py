@@ -9,6 +9,7 @@ from frappe.tests import IntegrationTestCase
 from frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_message.whatsapp_message import WhatsAppMessage
 from frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates import WhatsAppTemplates
 
+from whatsapp_hub import overrides as hub_overrides
 from whatsapp_hub.api import chat as hub_chat
 
 USER1 = "wa-hub-user1@example.com"
@@ -186,9 +187,15 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 			self.assertEqual(sent_template["template"], template_name)
 
 	def test_phone_variants_merge_and_template_display(self):
-		full = "919876543260"
-		short = "9876543260"
+		full = "919876543290"
+		short = "9876543290"
 		frappe.set_user("Administrator")
+		cleanup_sql = (
+			"DELETE FROM `tabWhatsApp Message` WHERE "
+			"RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("
+			"COALESCE(NULLIF(`to`, ''), `from`), ' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), 10) = %s"
+		)
+		frappe.db.sql(cleanup_sql, (short,))
 		frappe.db.sql(
 			"DELETE FROM `tabWA Hub Chat State` WHERE RIGHT(IFNULL(phone, ''), 10) = %s",
 			(short,),
@@ -265,10 +272,125 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 			self.assertEqual(conversation["phone"], full)
 		finally:
 			frappe.set_user("Administrator")
+			frappe.db.sql(cleanup_sql, (short,))
 			frappe.db.sql(
 				"DELETE FROM `tabWA Hub Chat State` WHERE RIGHT(IFNULL(phone, ''), 10) = %s",
 				(short,),
 			)
+			frappe.db.commit()
+
+	def test_quotation_notification_records_template_and_pdf(self):
+		"""Header-DOCUMENT notification sends must save the message + PDF for Hub."""
+		frappe.set_user("Administrator")
+		phone = "9876543271"
+		full = "919876543271"
+		template_name = frappe.db.get_value(
+			"WhatsApp Templates", {"template_name": "wa_hub_quote_pdf_test"}, "name"
+		)
+		if not template_name:
+			with patch.object(WhatsAppTemplates, "after_insert", lambda self: None):
+				template = frappe.get_doc(
+					{
+						"doctype": "WhatsApp Templates",
+						"template_name": "wa_hub_quote_pdf_test",
+						"language": "en",
+						"language_code": "en_US",
+						"category": "UTILITY",
+						"status": "Approved",
+						"template": "Please find the attached quotation.",
+						"header_type": "DOCUMENT",
+					}
+				).insert(ignore_permissions=True)
+				template_name = template.name
+		notif_name = "WA Hub Quotation PDF Test"
+		if frappe.db.exists("WhatsApp Notification", notif_name):
+			frappe.delete_doc("WhatsApp Notification", notif_name, ignore_permissions=True, force=True)
+		notif = frappe.get_doc(
+			{
+				"doctype": "WhatsApp Notification",
+				"notification_name": notif_name,
+				"notification_type": "DocType Event",
+				"reference_doctype": "Quotation",
+				"field_name": "contact_mobile",
+				"event_frequency": "All",
+				"doctype_event": "After Submit",
+				"template": template_name,
+				"custom_attachment": 1,
+				"attach": "/files/wa_hub_quote_test.pdf",
+				"whatsapp_account": self.account,
+			}
+		).insert(ignore_permissions=True)
+
+		class DummyQuotation:
+			doctype = "User"
+			name = "Administrator"
+
+			def as_dict(self):
+				return frappe._dict({"doctype": "User", "name": self.name})
+
+		class FakeResponse:
+			def json(self):
+				return {"messages": [{"id": "wamid.wa_hub_quote_test"}]}
+
+		def fake_post(*args, **kwargs):
+			frappe.flags.integration_request = FakeResponse()
+			return {"messages": [{"id": "wamid.wa_hub_quote_test"}]}
+
+		try:
+			notif = frappe.get_doc("WhatsApp Notification", notif_name)
+			self.assertIsInstance(notif, hub_overrides.WhatsAppNotification)
+			with patch(
+				"frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification."
+				"whatsapp_notification.make_post_request",
+				fake_post,
+			):
+				notif.send_template_message(DummyQuotation(), phone_no=phone)
+
+			message = frappe.get_all(
+				"WhatsApp Message",
+				filters={"template": template_name, "to": phone},
+				fields=["name", "message", "attach", "content_type", "template"],
+				order_by="creation desc",
+				limit=1,
+			)
+			self.assertEqual(len(message), 1)
+			self.assertEqual(message[0].message, "Please find the attached quotation.")
+			self.assertTrue(message[0].attach.endswith("/files/wa_hub_quote_test.pdf"))
+			self.assertEqual(message[0].content_type, "document")
+
+			conversation = hub_chat.get_whatsapp_conversation(full)
+			hub_message = next(
+				item for item in conversation["messages"] if item["name"] == message[0].name
+			)
+			self.assertEqual(hub_message["template_body"], "Please find the attached quotation.")
+			self.assertEqual(hub_message["message"], "Please find the attached quotation.")
+			self.assertTrue(hub_message["attach"].endswith("/files/wa_hub_quote_test.pdf"))
+			chat = next(
+				item
+				for item in hub_chat.get_chats(mode="whatsapp")
+				if item["key"][-10:] == phone[-10:]
+			)
+			self.assertEqual(chat["last_message"], "Please find the attached quotation.")
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.sql(
+				"DELETE FROM `tabWhatsApp Notification Log` WHERE template = %s",
+				(template_name,),
+			)
+			frappe.db.sql(
+				"DELETE FROM `tabWhatsApp Message` WHERE template = %s AND `to` = %s",
+				(template_name, phone),
+			)
+			frappe.db.sql(
+				"DELETE FROM `tabWhatsApp Profiles` WHERE number = %s",
+				(full,),
+			)
+			frappe.db.sql(
+				"DELETE FROM `tabWA Hub Chat State` WHERE RIGHT(IFNULL(phone, ''), 10) = %s",
+				(phone[-10:],),
+			)
+			if frappe.db.exists("WhatsApp Notification", notif_name):
+				frappe.delete_doc("WhatsApp Notification", notif_name, ignore_permissions=True, force=True)
 			frappe.db.commit()
 
 	def test_chat_state_pin_and_assign(self):

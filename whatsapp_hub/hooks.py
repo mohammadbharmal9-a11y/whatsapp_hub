@@ -166,6 +166,14 @@ doc_events = {
 	}
 }
 
+# DocType Class
+# ---------------
+# Fix frappe_whatsapp notification template sends with document/image headers
+# so the sent PDF/template is recorded as a WhatsApp Message and shown in Hub.
+override_doctype_class = {
+	"WhatsApp Notification": "whatsapp_hub.overrides.WhatsAppNotification",
+}
+
 # Team rooms/messages are participant-only at the DocType layer too (not just
 # in our APIs), and chat states are visible only to their owner. System
 # Managers are unrestricted. See whatsapp_hub.api.chat permission helpers.

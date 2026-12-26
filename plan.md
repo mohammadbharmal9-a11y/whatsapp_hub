@@ -1,6 +1,6 @@
 # 03 — Plan: Fresh WhatsApp-like Chat App for ERPNext 16
 
-_Last updated: 2026-12-26 — production v0.1.2 (phone-variant chat merge + template/document display)_
+_Last updated: 2026-12-26 — production v0.1.3 (quotation/document notification compatibility + Hub display)_
 
 App/repo name: **`whatsapp_hub`** (package `whatsapp_hub`), **public** GitHub
 repo. Branch strategy: branch `version-16` (target is ERPNext v16 only).

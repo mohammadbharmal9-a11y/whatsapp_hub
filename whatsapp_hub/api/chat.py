@@ -627,13 +627,7 @@ def _whatsapp_chats(search="", filter_name="all"):
 		if not is_manager and _assigned(phone) != user:
 			continue
 		state = _state_for_phone(states, phone) or {}
-		preview = strip_tags(row.message)
-		if row.template and (not preview or preview.lower() == "template message"):
-			template = template_map.get(row.template)
-			if template:
-				preview = _render_template_body(template.template, row) or f"[Template] {template.template_name or row.template}"
-		if not preview:
-			preview = MEDIA_LABELS.get(row.content_type or "", "[Message]")
+		preview = _row_preview(row, template_map)
 
 		contact = contacts.get(phone[-10:]) if phone else None
 		name = (
@@ -685,6 +679,16 @@ def _whatsapp_chats(search="", filter_name="all"):
 	return chats
 
 
+def _is_raw_template_payload(text):
+	"""True for frappe_whatsapp notification rows storing ``str(data['template'])``."""
+	value = (text or "").strip().lower()
+	if not value.startswith("{"):
+		return False
+	if "messaging_product" in value and "template" in value:
+		return True
+	return "components" in value and "language" in value and ("parameters" in value or "header" in value or "body" in value)
+
+
 def _wa_message_dict(row, reply_map=None, template_map=None):
 	reply_preview = None
 	if reply_map and row.reply_to_message_id and row.reply_to_message_id in reply_map:
@@ -698,11 +702,16 @@ def _wa_message_dict(row, reply_map=None, template_map=None):
 			template_body = _render_template_body(template.template, row)
 		else:
 			template_name = row.template
+	message = strip_tags(row.message)
+	if template_body and (
+		not message or message.lower() == "template message" or _is_raw_template_payload(message)
+	):
+		message = template_body
 	return {
 		"name": row.name,
 		"outgoing": 1 if row.type == "Outgoing" else 0,
 		"content_type": row.content_type or "text",
-		"message": strip_tags(row.message),
+		"message": message,
 		"attach": row.attach or "",
 		"status": row.status or "",
 		"creation": _ts(row.creation),
@@ -751,10 +760,18 @@ def _check_window(phone):
 
 def _row_preview(row, template_map=None):
 	text = strip_tags(row.get("message"))
-	if row.get("template") and (not text or text.lower() == "template message"):
+	if row.get("template"):
 		template = (template_map or {}).get(row.get("template"))
 		if template:
-			text = _render_template_body(template.template, row) or f"[Template] {template.template_name or row.get('template')}"
+			rendered = _render_template_body(template.template, row)
+			if rendered:
+				return rendered
+			if not text or text.lower() == "template message" or _is_raw_template_payload(text):
+				return f"[Template] {template.template_name or row.get('template')}"
+		elif not text or text.lower() == "template message" or _is_raw_template_payload(text):
+			return f"[Template] {row.get('template')}"
+	elif _is_raw_template_payload(text):
+		text = ""
 	return text or MEDIA_LABELS.get(row.get("content_type") or "", "[Message]")
 
 
@@ -2096,23 +2113,68 @@ def set_typing(mode="whatsapp", key=None):
 # Realtime forwarding for frappe_whatsapp messages (hooked in hooks.py)
 # ---------------------------------------------------------------------------
 
+def _enrich_notification_message(doc):
+	"""Complete WhatsApp Notification rows with attachment URL and readable template body.
+
+	frappe_whatsapp stores the raw Meta template payload in ``message`` and, for
+	document/image header templates, does not copy the header attachment URL into
+	``attach``. Without these fixes the Hub cannot render the sent quotation PDF
+	or a readable template preview.
+	"""
+	updates = {}
+	attachment = getattr(frappe.flags, "wa_hub_notification_attachment", None)
+	if isinstance(attachment, dict):
+		url = attachment.get("url")
+		if url and not doc.get("attach"):
+			updates["attach"] = url
+			doc.attach = url
+	template_id = doc.get("template")
+	if template_id:
+		template = _template_info_map([template_id]).get(template_id)
+		if template:
+			rendered = _render_template_body(template.template, doc)
+			current = strip_tags(doc.get("message"))
+			if rendered and (
+				not current or current.lower() == "template message" or _is_raw_template_payload(current)
+			):
+				updates["message"] = rendered
+				doc.message = rendered
+	if updates:
+		frappe.db.set_value("WhatsApp Message", doc.name, updates, update_modified=False)
+
+
 def _publish_whatsapp_event(doc):
 	raw_phone = normalize_phone(
 		doc.get("from") if doc.get("type") == "Incoming" else doc.get("to")
 	)
 	phone = _canonical_phone_map([raw_phone]).get(_phone10(raw_phone), raw_phone)
+	template_id = doc.get("template") or ""
+	template_display_name = template_id
+	template_body = ""
+	message = strip_tags(doc.get("message"))
+	if template_id:
+		template = _template_info_map([template_id]).get(template_id)
+		if template:
+			template_display_name = template.template_name or template_id
+			template_body = _render_template_body(template.template, doc)
+			if template_body and (
+				not message or message.lower() == "template message" or _is_raw_template_payload(message)
+			):
+				message = template_body
 	payload = {
 		"name": doc.name,
 		"phone": phone,
 		"type": doc.get("type"),
 		"status": doc.get("status") or "",
 		"content_type": doc.get("content_type") or "text",
-		"message": strip_tags(doc.get("message")),
+		"message": message,
 		"attach": doc.get("attach") or "",
 		"creation": _ts(doc.get("creation")),
 		"message_id": doc.get("message_id") or "",
 		"profile_name": doc.get("profile_name") or "",
-		"template": doc.get("template") or "",
+		"template": template_id,
+		"template_name": template_display_name if template_id else "",
+		"template_body": template_body,
 	}
 	try:
 		frappe.publish_realtime("wa_hub_whatsapp_message", payload)
@@ -2121,6 +2183,7 @@ def _publish_whatsapp_event(doc):
 
 
 def on_whatsapp_message_insert(doc, method=None):
+	_enrich_notification_message(doc)
 	_publish_whatsapp_event(doc)
 
 

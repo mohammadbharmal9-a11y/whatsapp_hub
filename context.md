@@ -222,6 +222,16 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   last-10-digit grouping and canonical longest variant; UI shows template
   name/body with substituted parameters (not just “Template message”) and
   keeps document attachments visible in the merged chat. Replica verified:
-  206→190 chats (16 split pairs merged).
+  206→190 chats (16 split pairs merged). **0.1.3 (2026-12-26)** fixes
+  quotation/document notifications not appearing in Hub: `frappe_whatsapp`
+  `WhatsApp Notification` crashed with `KeyError: 'text'` after a successful
+  Meta send when a template had a DOCUMENT/IMAGE header and no body fields,
+  so no `WhatsApp Message` row was created and the header attachment URL was
+  dropped. `whatsapp_hub` now overrides the `WhatsApp Notification` controller
+  (`override_doctype_class`, third-party files untouched) to add an empty body
+  component and capture the header attachment URL; the `WhatsApp Message`
+  `after_insert` hook stores `attach` and a readable template body, and Hub
+  renders the template card + PDF file card. Replica verified with real
+  Quotation `SAL-QTN-2026-00299`; tests 22/22.
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
   for the audit, not blocking since we are building fresh.

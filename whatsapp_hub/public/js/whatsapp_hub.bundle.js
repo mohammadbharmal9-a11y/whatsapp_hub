@@ -92,9 +92,19 @@
 
 	function fileNameFromUrl(url) {
 		try {
-			return decodeURIComponent(String(url || "").split("/").pop() || "file");
+			const raw = String(url || "");
+			const parsed = new URL(raw, window.location.origin);
+			if (parsed.pathname.includes("download_pdf")) {
+				const name = parsed.searchParams.get("name");
+				if (name) return /\.pdf$/i.test(name) ? name : `${name}.pdf`;
+			}
+			return decodeURIComponent(parsed.pathname.split("/").pop() || "file");
 		} catch {
-			return "file";
+			try {
+				return decodeURIComponent(String(url || "").split("/").pop() || "file");
+			} catch {
+				return "file";
+			}
 		}
 	}
 
