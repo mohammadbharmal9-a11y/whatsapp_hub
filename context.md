@@ -44,9 +44,11 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   **STOPPED 2026-12-26 per user request** (watchdog popped PowerShell every
   minute): scheduled task removed, service stopped+disabled, WSL terminated.
   **Restarted same day at user request — service-only (no watchdog task)**:
-  `systemctl enable --now whatsapp-hub-bench.service` inside WSL; verified
-  login HTTP 200 from Windows. Note: after `wsl --terminate`, Windows→WSL
-  localhost forwarding can lag a minute (inside-WSL curl 200 first).
+  `systemctl enable --now whatsapp-hub-bench.service` inside WSL, plus a
+  background `wsl ... sleep` holder process to keep the VM awake (short
+  one-shot calls let it idle-sleep → HTTP 000 flicker). Verified login
+  HTTP 200 from Windows; watchdog task remains absent (no popups). Note:
+  after `wsl --terminate`, localhost forwarding can lag a minute.
 
 ## Decisions confirmed by user (2026-12-19)
 

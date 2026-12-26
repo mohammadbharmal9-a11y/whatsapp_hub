@@ -333,9 +333,11 @@ _Last updated: 2026-12-19_
       team chats normally; erterp migrated.
 
 - [x] 2026-12-26 — **Local server restarted at user request (service-only, no
-      watchdog task)**: `systemctl enable --now whatsapp-hub-bench.service`;
-      cold-start after `wsl --terminate` needed a clean reset (stale dual
-      bench) + forwarding lag; verified login HTTP 200 from Windows.
+      watchdog task)**: `systemctl enable --now whatsapp-hub-bench.service`
+      + background WSL sleep-holder (short calls let the VM idle-sleep →
+      HTTP 000 flicker; a parallel `bench-start.sh` attempt correctly failed
+      on Redis bind clash with the service-owned bench). Verified login
+      HTTP 200 from Windows, watchdog task absent.
 - [x] 2026-12-26 — **Local server stopped per user request** (watchdog kept
       opening PowerShell): killed running watchdog process, elevated removal
       of scheduled task “WhatsApp Hub Watchdog”, `systemctl stop+disable
