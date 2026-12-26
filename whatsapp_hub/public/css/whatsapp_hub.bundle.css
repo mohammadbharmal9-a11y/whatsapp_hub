@@ -333,6 +333,26 @@
 	white-space: pre-wrap;
 	word-break: break-word;
 }
+.wah-template-card {
+	border-left: 3px solid var(--wah-green, #25d366);
+	background: rgba(255, 255, 255, 0.55);
+	border-radius: 6px;
+	padding: 7px 9px;
+	margin-bottom: 4px;
+	max-width: 360px;
+}
+.wah-template-label {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--wah-green-dark, #128c7e);
+	margin-bottom: 3px;
+}
+.wah-template-text {
+	font-size: 14px;
+	line-height: 1.35;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
 .wah-bubble-meta {
 	float: right;
 	font-size: 11px;

@@ -676,7 +676,26 @@
 			} else if (fileUrl) {
 				media = `<a class="wah-file-card" href="${esc(fileUrl)}" target="_blank" rel="noopener"><span>📄</span><span>${esc(fileNameFromUrl(fileUrl))}</span></a>`;
 			}
-			const text = mediaType === "reaction" ? "" : message.message || message.content || "";
+			let text = mediaType === "reaction" ? "" : message.message || message.content || "";
+			if (isWhatsapp && fileUrl && text === fileUrl) text = "";
+			let templateHtml = "";
+			if (isWhatsapp && message.template) {
+				const templateLabel = message.template_name || message.template;
+				const templateText =
+					message.template_body ||
+					(text && text !== "Template message" ? text : "");
+				if (templateText) {
+					templateHtml = `<div class="wah-template-card"><div class="wah-template-label">📋 ${esc(
+						templateLabel
+					)}</div><div class="wah-template-text">${esc(templateText)}</div></div>`;
+					text = "";
+				} else if (!text || text === "Template message") {
+					templateHtml = `<div class="wah-template-card"><div class="wah-template-label">📋 ${esc(
+						templateLabel
+					)}</div></div>`;
+					text = "";
+				}
+			}
 			const senderLine =
 				!isWhatsapp && !own && message.participant_count > 2
 					? `<div class="wah-bubble-sender">${esc(message.sender_name || message.sender || "")}</div>`
@@ -722,6 +741,7 @@
 							${senderLine}
 							${quoteHtml}
 							${media}
+							${templateHtml}
 							${text ? `<div class="wah-bubble-text">${this.inChatSearch ? highlightText(esc(text), this.inChatSearch) : linkify(esc(text))}</div>` : ""}
 							<div class="wah-bubble-meta"><span>${esc(time)}</span>${ticks}</div>
 							${reactionsHtml}
@@ -801,6 +821,11 @@
 			}
 			this.conversation = data;
 			this.messages = data.messages || [];
+			const chatPhone = data.phone || phone;
+			if (this.mode === "whatsapp" && chatPhone !== this.activeKey) {
+				this.activeKey = chatPhone;
+				this.renderChats();
+			}
 			const inWindow = Number(data.in_window || 0);
 			const expires = data.window_expires_at ? fmtTime(data.window_expires_at) : "";
 			const linkedText =
@@ -812,8 +837,8 @@
 			this.buildConversationShell(`
 				<div class="wah-avatar">${esc(initials(data.name))}</div>
 				<div class="wah-main-title">
-					<div class="wah-main-name">${esc(data.name || phone)}</div>
-					<div class="wah-main-sub">${esc(phone + linkedText)}</div>
+					<div class="wah-main-name">${esc(data.name || chatPhone)}</div>
+					<div class="wah-main-sub">${esc(chatPhone + linkedText)}</div>
 				</div>
 				<span class="wah-window-chip ${inWindow ? "" : "expired"}">${inWindow ? esc(__("24h window")) + (expires ? " · " + esc(__("until")) + " " + esc(expires) : "") : esc(__("Window expired"))}</span>
 				${this.headerButtonsHtml()}`);
@@ -827,7 +852,7 @@
 				(message) => !message.outgoing && (!lastRead || String(message.creation || "") > lastRead)
 			);
 			if (hasUnreadIncoming) {
-				this.markReadSilently("whatsapp", { phone }, phone);
+				this.markReadSilently("whatsapp", { phone: chatPhone }, chatPhone);
 			}
 		}
 

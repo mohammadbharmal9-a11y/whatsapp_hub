@@ -185,6 +185,92 @@ class TestWhatsAppHubBackend(IntegrationTestCase):
 			sent_template = hub_chat.send_whatsapp_template(PHONE, template_name, ["World"])
 			self.assertEqual(sent_template["template"], template_name)
 
+	def test_phone_variants_merge_and_template_display(self):
+		full = "919876543260"
+		short = "9876543260"
+		frappe.set_user("Administrator")
+		frappe.db.sql(
+			"DELETE FROM `tabWA Hub Chat State` WHERE RIGHT(IFNULL(phone, ''), 10) = %s",
+			(short,),
+		)
+		try:
+			_insert_incoming(full, "Incoming from full number")
+			template_name = frappe.db.get_value(
+				"WhatsApp Templates", {"template_name": "wa_hub_hello_test"}, "name"
+			)
+
+			def fake_send_outgoing(doc):
+				doc.status = "Success"
+				doc.message_id = f"wamid.variant.{frappe.generate_hash(length=4)}"
+
+			with patch.object(WhatsAppMessage, "send_outgoing", fake_send_outgoing):
+				hub_chat._insert_whatsapp_message(
+					{
+						"type": "Outgoing",
+						"to": short,
+						"message_type": "Template",
+						"content_type": "text",
+						"template": template_name,
+						"body_param": '{"1": "World"}',
+					}
+				)
+				hub_chat._insert_whatsapp_message(
+					{
+						"type": "Outgoing",
+						"to": short,
+						"message": "/files/wa_hub_test.pdf",
+						"message_type": "Manual",
+						"content_type": "document",
+						"attach": "/files/wa_hub_test.pdf",
+					}
+				)
+
+			chats = [
+				chat
+				for chat in hub_chat.get_chats(mode="whatsapp")
+				if chat["phone"][-10:] == short
+			]
+			self.assertEqual(len(chats), 1)
+			self.assertEqual(chats[0]["key"], full)
+			self.assertEqual(chats[0]["name"], "Test Customer")
+
+			conversation = hub_chat.get_whatsapp_conversation(short)
+			self.assertEqual(conversation["phone"], full)
+			template_message = next(
+				message for message in conversation["messages"] if message["template"] == template_name
+			)
+			self.assertEqual(template_message["template_body"], "Hello World")
+			self.assertTrue(
+				any(
+					message["content_type"] == "document"
+					and message["attach"] == "/files/wa_hub_test.pdf"
+					for message in conversation["messages"]
+				)
+			)
+
+			hub_chat.set_chat_state(mode="whatsapp", phone=full, assigned_to=USER1)
+			frappe.set_user(USER1)
+			merged_chat = [
+				chat for chat in hub_chat.get_chats(mode="whatsapp") if chat["key"][-10:] == short
+			]
+			self.assertEqual(len(merged_chat), 1)
+			self.assertEqual(merged_chat[0]["key"], full)
+			self.assertEqual(merged_chat[0]["unread_count"], 1)
+			hub_chat.mark_whatsapp_read(short)
+			merged_chat = [
+				chat for chat in hub_chat.get_chats(mode="whatsapp") if chat["key"][-10:] == short
+			]
+			self.assertEqual(merged_chat[0]["unread_count"], 0)
+			conversation = hub_chat.get_whatsapp_conversation(full)
+			self.assertEqual(conversation["phone"], full)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.sql(
+				"DELETE FROM `tabWA Hub Chat State` WHERE RIGHT(IFNULL(phone, ''), 10) = %s",
+				(short,),
+			)
+			frappe.db.commit()
+
 	def test_chat_state_pin_and_assign(self):
 		phone = "919876543220"  # dedicated number (seed data owns PHONE)
 		frappe.set_user("Administrator")

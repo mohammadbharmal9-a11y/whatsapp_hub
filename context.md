@@ -217,6 +217,11 @@ the user's Linux Ubuntu 24.04 VPS via its own GitHub repository using `bench`.
   “concurrent conflicting request” 409 toast during template send: chat-state
   writes are retried on MariaDB 1020/1213, mark-read APIs swallow persistent
   conflicts, frontend dedupes in-flight mark-read calls and template dialog
-  is single-flight.
+  is single-flight. **0.1.2 (2026-12-26)** merges WhatsApp chats that differ
+  only by phone country prefix (incoming `91…` vs API/CRM outgoing `…`) using
+  last-10-digit grouping and canonical longest variant; UI shows template
+  name/body with substituted parameters (not just “Template message”) and
+  keeps document attachments visible in the merged chat. Replica verified:
+  206→190 chats (16 split pairs merged).
 - Specific glitches seen in `whatsapp_chat` (screenshots/errors) — useful
   for the audit, not blocking since we are building fresh.

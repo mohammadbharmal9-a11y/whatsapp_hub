@@ -48,10 +48,98 @@ def _clean_phone_sql(expr):
 
 
 _PHONE_KEY = _clean_phone_sql("COALESCE(NULLIF(m.`to`, ''), m.`from`)")
+_PHONE10_KEY = f"RIGHT({_PHONE_KEY}, 10)"
 
 
 def normalize_phone(value):
 	return re.sub(r"\D", "", value or "")
+
+
+def _phone10(value):
+	return normalize_phone(value)[-10:]
+
+
+def _canonical_phone_map(phone10s):
+	"""Map last-10 -> preferred phone key across stored message variants.
+
+	WhatsApp webhooks store ``from`` with a country prefix (e.g.
+	``917990726622``) while messages sent by the API/CRM often store ``to``
+	without it (``7990726622``). Group by last 10 digits and prefer the
+	longest stored variant so old outgoing templates/documents and incoming
+	replies land in one conversation.
+	"""
+	keys = sorted({_phone10(value) for value in phone10s if _phone10(value)})
+	if not keys:
+		return {}
+	placeholders = ", ".join(["%s"] * len(keys))
+	rows = frappe.db.sql(
+		f"""
+		SELECT phone10, phone_norm FROM (
+			SELECT {_PHONE10_KEY} AS phone10, {_PHONE_KEY} AS phone_norm,
+				ROW_NUMBER() OVER (
+					PARTITION BY {_PHONE10_KEY}
+					ORDER BY CHAR_LENGTH({_PHONE_KEY}) DESC, m.creation DESC
+				) AS rn
+			FROM `tabWhatsApp Message` m
+			WHERE {_PHONE_KEY} != '' AND {_PHONE10_KEY} IN ({placeholders})
+		) v
+		WHERE v.rn = 1
+		""",
+		tuple(keys),
+		as_dict=True,
+	)
+	return {row.phone10: row.phone_norm for row in rows}
+
+
+def _resolve_phone_key(phone):
+	digits = normalize_phone(phone)
+	if not digits:
+		return digits
+	return _canonical_phone_map([digits[-10:]]).get(digits[-10:], digits)
+
+
+def _template_info_map(template_names):
+	names = sorted({name for name in template_names if name})
+	if not names:
+		return {}
+	rows = frappe.get_all(
+		"WhatsApp Templates",
+		filters={"name": ["in", names]},
+		fields=["name", "template_name", "template"],
+		limit=500,
+	)
+	return {row.name: row for row in rows}
+
+
+def _template_params(row):
+	for field in ("body_param", "template_parameters"):
+		raw = row.get(field)
+		if not raw:
+			continue
+		try:
+			parsed = json.loads(raw) if isinstance(raw, str) else raw
+		except Exception:
+			continue
+		if isinstance(parsed, dict):
+			return [str(value) for value in parsed.values()]
+		if isinstance(parsed, list):
+			return [str(value) for value in parsed]
+	return []
+
+
+def _render_template_body(body, row):
+	text = strip_tags(body or "")
+	if not text:
+		return ""
+	params = _template_params(row)
+
+	def _replace(match):
+		index = int(match.group(1)) - 1
+		if 0 <= index < len(params):
+			return params[index]
+		return match.group(0)
+
+	return re.sub(r"\{\{\s*(\d+)\s*\}\}", _replace, text)
 
 
 def strip_tags(value):
@@ -123,10 +211,30 @@ def _find_state_name(key):
 	return frappe.db.get_value("WA Hub Chat State", {"state_key": key}, "name")
 
 
+def _find_phone_state_name(user, phone):
+	"""Find a WhatsApp state row for this user even if stored under another
+	phone variant (e.g. legacy 10-digit while the chat key now has 91 prefix)."""
+	last10 = _phone10(phone)
+	if not user or not last10:
+		return None
+	rows = frappe.db.sql(
+		"""
+		SELECT name FROM `tabWA Hub Chat State`
+		WHERE user = %s AND chat_mode = 'WhatsApp'
+			AND RIGHT(IFNULL(phone, ''), 10) = %s
+		ORDER BY modified DESC LIMIT 1
+		""",
+		(user, last10),
+	)
+	return rows[0][0] if rows else None
+
+
 def get_or_create_state(user, chat_mode, phone=None, room=None):
 	ensure_hub_access()
 	key = state_key(chat_mode, user, phone=phone, room=room)
 	existing_name = _find_state_name(key)
+	if not existing_name and chat_mode == "WhatsApp" and phone:
+		existing_name = _find_phone_state_name(user, phone)
 	if existing_name:
 		return frappe.get_doc("WA Hub Chat State", existing_name)
 
@@ -149,11 +257,29 @@ def _get_state_map(chat_mode):
 		filters={"user": frappe.session.user, "chat_mode": chat_mode},
 		fields=[
 			"name", "phone", "room", "is_pinned", "is_starred", "is_archived", "is_muted",
-			"assigned_to", "linked_doctype", "linked_name", "last_read_at",
+			"assigned_to", "linked_doctype", "linked_name", "last_read_at", "modified",
 		],
 	)
 	key_field = "phone" if chat_mode == "WhatsApp" else "room"
 	return {row.get(key_field): row for row in states if row.get(key_field)}
+
+
+def _state_for_phone(state_map, phone):
+	"""Resolve a state row by exact phone, falling back to last-10 match."""
+	if not phone:
+		return None
+	state = state_map.get(phone)
+	if state:
+		return state
+	last10 = _phone10(phone)
+	matches = [
+		row
+		for row in state_map.values()
+		if row.get("phone") and _phone10(row.get("phone")) == last10
+	]
+	if not matches:
+		return None
+	return max(matches, key=lambda row: str(row.get("modified") or ""))
 
 
 def _state_payload(state):
@@ -242,7 +368,11 @@ def _wa_assignment_map():
 		order_by="modified desc",
 	)
 	for row in rows:
-		result.setdefault(row.phone, row.assigned_to)
+		if not row.phone:
+			continue
+		phone = normalize_phone(row.phone)
+		result.setdefault(phone, row.assigned_to)
+		result.setdefault(f"last10:{phone[-10:]}", row.assigned_to)
 
 	legacy = _legacy_whatsapp_contact_map()
 	for last10, info in legacy.items():
@@ -255,10 +385,15 @@ def _wa_assignment_map():
 
 def _assigned_for_phone(phone):
 	phone = normalize_phone(phone)
+	if not phone:
+		return None
 	assignments = _wa_assignment_map()
 	if phone in assignments:
 		return assignments[phone]
-	return assignments.get(f"legacy:{phone[-10:]}") if phone else None
+	last10 = phone[-10:]
+	if f"last10:{last10}" in assignments:
+		return assignments[f"last10:{last10}"]
+	return assignments.get(f"legacy:{last10}")
 
 
 def _is_system_manager(user=None):
@@ -391,72 +526,125 @@ def _linked_label(state):
 
 def _whatsapp_chats(search="", filter_name="all"):
 	user = frappe.session.user
-	pairs = (user,)
 	latest_sql = f"""
+		WITH normalized AS (
+			SELECT m.name, m.type, m.status, m.`to`, m.`from`, m.message, m.content_type,
+				m.attach, m.message_id, m.profile_name, m.whatsapp_account, m.creation,
+				m.template, m.body_param, m.template_parameters,
+				{_PHONE_KEY} AS phone_norm,
+				{_PHONE10_KEY} AS phone10
+			FROM `tabWhatsApp Message` m
+			WHERE {_PHONE_KEY} != ''
+		),
+		latest AS (
+			SELECT n.*, ROW_NUMBER() OVER (
+				PARTITION BY n.phone10 ORDER BY n.creation DESC, n.name DESC
+			) AS rn
+			FROM normalized n
+		),
+		phone_keys AS (
+			SELECT n.phone10, n.phone_norm AS phone_key, ROW_NUMBER() OVER (
+				PARTITION BY n.phone10
+				ORDER BY CHAR_LENGTH(n.phone_norm) DESC, n.creation DESC
+			) AS krn
+			FROM normalized n
+		),
+		user_states AS (
+			SELECT s.phone10, s.last_read_at FROM (
+				SELECT s.last_read_at, RIGHT(IFNULL(s.phone, ''), 10) AS phone10,
+					ROW_NUMBER() OVER (
+						PARTITION BY RIGHT(IFNULL(s.phone, ''), 10)
+						ORDER BY s.modified DESC
+					) AS srn
+				FROM `tabWA Hub Chat State` s
+				WHERE s.user = %s AND s.chat_mode = 'WhatsApp'
+			) s WHERE s.srn = 1
+		),
+		profile_names AS (
+			SELECT n.phone10, n.profile_name FROM (
+				SELECT n.phone10, n.profile_name, ROW_NUMBER() OVER (
+					PARTITION BY n.phone10 ORDER BY n.creation DESC
+				) AS pn
+				FROM normalized n
+				WHERE IFNULL(n.profile_name, '') != ''
+			) n WHERE n.pn = 1
+		)
 		SELECT
 			t.name, t.type, t.status, t.`to`, t.`from`, t.message, t.content_type,
 			t.attach, t.message_id, t.profile_name, t.whatsapp_account, t.creation,
-			t.phone_norm,
+			t.template, t.body_param, t.template_parameters,
+			t.phone_norm, t.phone10, k.phone_key, pn.profile_name AS display_profile,
 			(SELECT COUNT(*) FROM `tabWhatsApp Message` u
 				WHERE u.type = 'Incoming'
-				AND {_clean_phone_sql("COALESCE(NULLIF(u.`from`, ''), u.`to`)")} = phone_norm
-				AND (s.last_read_at IS NULL OR u.creation > s.last_read_at)
+				AND RIGHT({_clean_phone_sql("COALESCE(NULLIF(u.`from`, ''), u.`to`)")}, 10) = t.phone10
+				AND (us.last_read_at IS NULL OR u.creation > us.last_read_at)
 				AND IFNULL(u.status, '') != 'marked as read') AS unread_count
-		FROM (
-			SELECT m.*, {_PHONE_KEY} AS phone_norm, ROW_NUMBER() OVER (
-				PARTITION BY {_PHONE_KEY} ORDER BY m.creation DESC
-			) AS rn
-			FROM `tabWhatsApp Message` m
-			WHERE {_PHONE_KEY} != ''
-		) t
-		LEFT JOIN `tabWA Hub Chat State` s
-			ON s.user = %s AND s.chat_mode = 'WhatsApp' AND s.phone = t.phone_norm
+		FROM latest t
+		JOIN phone_keys k ON k.phone10 = t.phone10 AND k.krn = 1
+		LEFT JOIN user_states us ON us.phone10 = t.phone10
+		LEFT JOIN profile_names pn ON pn.phone10 = t.phone10
 		WHERE t.rn = 1
 		ORDER BY t.creation DESC
 	"""
-	rows = frappe.db.sql(latest_sql, pairs, as_dict=True)
+	rows = frappe.db.sql(latest_sql, (user,), as_dict=True)
 
 	last_incoming = {}
 	incoming_rows = frappe.db.sql(
 		f"""
-		SELECT {_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")} AS phone_norm,
+		SELECT RIGHT({_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")}, 10) AS phone10,
 			MAX(m.creation) AS last_incoming_at
 		FROM `tabWhatsApp Message` m
 		WHERE m.type = 'Incoming'
-		GROUP BY phone_norm
+		GROUP BY phone10
 		""",
 		as_dict=True,
 	)
 	for row in incoming_rows:
-		last_incoming[row.phone_norm] = row.last_incoming_at
+		last_incoming[row.phone10] = row.last_incoming_at
 
 	states = _get_state_map("WhatsApp")
-	contacts = _contact_map([row.phone_norm for row in rows])
+	contacts = _contact_map([row.phone_key for row in rows])
+	template_map = _template_info_map([row.template for row in rows])
 	assignments = _wa_assignment_map()
 	is_manager = _is_system_manager()
 
 	def _assigned(phone_value):
+		if not phone_value:
+			return None
 		if phone_value in assignments:
 			return assignments[phone_value]
-		return assignments.get(f"legacy:{phone_value[-10:]}") if phone_value else None
+		last10 = phone_value[-10:]
+		if f"last10:{last10}" in assignments:
+			return assignments[f"last10:{last10}"]
+		return assignments.get(f"legacy:{last10}")
 	now = now_datetime()
 	search_text = (search or "").strip().lower()
 	chats = []
 
 	for row in rows:
-		phone = row.phone_norm
+		phone = row.phone_key
 		# Non-managers only see chats assigned to them; managers see all.
 		if not is_manager and _assigned(phone) != user:
 			continue
-		state = states.get(phone) or {}
+		state = _state_for_phone(states, phone) or {}
 		preview = strip_tags(row.message)
+		if row.template and (not preview or preview.lower() == "template message"):
+			template = template_map.get(row.template)
+			if template:
+				preview = _render_template_body(template.template, row) or f"[Template] {template.template_name or row.template}"
 		if not preview:
 			preview = MEDIA_LABELS.get(row.content_type or "", "[Message]")
 
 		contact = contacts.get(phone[-10:]) if phone else None
-		name = row.profile_name or _linked_label(state) or (contact["label"] if contact else None) or phone
+		name = (
+			row.get("display_profile")
+			or row.profile_name
+			or _linked_label(state)
+			or (contact["label"] if contact else None)
+			or phone
+		)
 
-		last_incoming_at = last_incoming.get(phone)
+		last_incoming_at = last_incoming.get(phone[-10:])
 		window_expires_at = add_to_date(last_incoming_at, hours=24) if last_incoming_at else None
 
 		chat = {
@@ -497,10 +685,19 @@ def _whatsapp_chats(search="", filter_name="all"):
 	return chats
 
 
-def _wa_message_dict(row, reply_map=None):
+def _wa_message_dict(row, reply_map=None, template_map=None):
 	reply_preview = None
 	if reply_map and row.reply_to_message_id and row.reply_to_message_id in reply_map:
 		reply_preview = reply_map[row.reply_to_message_id]
+	template_name = ""
+	template_body = ""
+	if row.template:
+		template = (template_map or {}).get(row.template)
+		if template:
+			template_name = template.template_name or row.template
+			template_body = _render_template_body(template.template, row)
+		else:
+			template_name = row.template
 	return {
 		"name": row.name,
 		"outgoing": 1 if row.type == "Outgoing" else 0,
@@ -512,6 +709,8 @@ def _wa_message_dict(row, reply_map=None):
 		"message_id": row.message_id or "",
 		"profile_name": row.profile_name or "",
 		"template": row.template or "",
+		"template_name": template_name,
+		"template_body": template_body,
 		"is_reply": int(row.is_reply or 0),
 		"reply_to_message_id": row.reply_to_message_id or "",
 		"reply_preview": reply_preview,
@@ -524,9 +723,9 @@ def _window_info(phone):
 		SELECT MAX(m.creation) AS last_incoming_at
 		FROM `tabWhatsApp Message` m
 		WHERE m.type = 'Incoming'
-			AND {_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")} = %s
+			AND RIGHT({_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")}, 10) = %s
 		""",
-		(phone,),
+		(_phone10(phone),),
 		as_dict=True,
 	)
 	last_incoming_at = row[0].last_incoming_at if row else None
@@ -550,13 +749,23 @@ def _check_window(phone):
 	return info
 
 
+def _row_preview(row, template_map=None):
+	text = strip_tags(row.get("message"))
+	if row.get("template") and (not text or text.lower() == "template message"):
+		template = (template_map or {}).get(row.get("template"))
+		if template:
+			text = _render_template_body(template.template, row) or f"[Template] {template.template_name or row.get('template')}"
+	return text or MEDIA_LABELS.get(row.get("content_type") or "", "[Message]")
+
+
 @frappe.whitelist()
 def get_whatsapp_conversation(phone, limit=50, before=None):
-	phone = normalize_phone(phone)
-	_ensure_whatsapp_access(phone)
+	requested = normalize_phone(phone)
+	_ensure_whatsapp_access(requested)
+	phone = _resolve_phone_key(requested)
 	limit = max(1, min(int(limit or 50), 200))
 
-	params = [phone]
+	params = [_phone10(phone)]
 	before_sql = ""
 	if before:
 		before_sql = " AND m.creation < %s"
@@ -567,9 +776,10 @@ def get_whatsapp_conversation(phone, limit=50, before=None):
 		f"""
 		SELECT m.name, m.type, m.`to`, m.`from`, m.message, m.content_type, m.attach,
 			m.status, m.creation, m.message_id, m.profile_name, m.template,
+			m.body_param, m.template_parameters,
 			m.is_reply, m.reply_to_message_id
 		FROM `tabWhatsApp Message` m
-		WHERE {_PHONE_KEY} = %s{before_sql}
+		WHERE {_PHONE10_KEY} = %s{before_sql}
 		ORDER BY m.creation DESC
 		LIMIT %s
 		""",
@@ -578,13 +788,17 @@ def get_whatsapp_conversation(phone, limit=50, before=None):
 	)
 	rows.reverse()
 
-	state = _get_state_map("WhatsApp").get(phone)
-	profile = rows[-1].profile_name if rows and rows[-1].get("profile_name") else None
+	state = _state_for_phone(_get_state_map("WhatsApp"), phone)
+	template_map = _template_info_map([row.template for row in rows])
+	profile = next(
+		(row.profile_name for row in reversed(rows) if row.get("profile_name")),
+		None,
+	)
 	contact = _contact_map([phone]).get(phone[-10:]) if phone else None
 	reply_map = {
 		row.message_id: {
 			"label": "You" if row.type == "Outgoing" else (row.profile_name or phone),
-			"text": strip_tags(row.message) or MEDIA_LABELS.get(row.content_type or "", "[Message]"),
+			"text": _row_preview(row, template_map),
 		}
 		for row in rows
 		if row.message_id
@@ -596,7 +810,7 @@ def get_whatsapp_conversation(phone, limit=50, before=None):
 		"customer": contact["name"] if contact and contact["doctype"] == "Customer" else None,
 		"contact_doctype": contact["doctype"] if contact else None,
 		"contact_name": contact["name"] if contact else None,
-		"messages": [_wa_message_dict(row, reply_map) for row in rows],
+		"messages": [_wa_message_dict(row, reply_map, template_map) for row in rows],
 		"state": _state_payload(state),
 		**_window_info(phone),
 	}
@@ -610,7 +824,7 @@ def _insert_whatsapp_message(values):
 
 @frappe.whitelist()
 def send_whatsapp_text(phone, content, reply_to_message_id=None):
-	phone = normalize_phone(phone)
+	phone = _resolve_phone_key(phone)
 	_ensure_whatsapp_access(phone)
 	content = (content or "").strip()
 	if not content:
@@ -633,7 +847,7 @@ def send_whatsapp_text(phone, content, reply_to_message_id=None):
 
 @frappe.whitelist()
 def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None, content_type=None):
-	phone = normalize_phone(phone)
+	phone = _resolve_phone_key(phone)
 	_ensure_whatsapp_access(phone)
 	if not file_url:
 		frappe.throw(_("Attachment is required."))
@@ -670,7 +884,7 @@ def send_whatsapp_media(phone, file_url, caption="", reply_to_message_id=None, c
 
 @frappe.whitelist()
 def send_whatsapp_template(phone, template, parameters=None):
-	phone = normalize_phone(phone)
+	phone = _resolve_phone_key(phone)
 	_ensure_whatsapp_access(phone)
 	if not template or not frappe.db.exists("WhatsApp Templates", template):
 		frappe.throw(_("Please select a valid WhatsApp template."))
@@ -690,7 +904,10 @@ def send_whatsapp_template(phone, template, parameters=None):
 			"body_param": body_param,
 		}
 	)
-	return _wa_message_dict(doc)
+	result = _wa_message_dict(doc, template_map=_template_info_map([template]))
+	if not result.get("template_body") and result.get("template_name"):
+		result["template_body"] = result["template_name"]
+	return result
 
 
 REACTION_EMOJIS = ("❤️", "👍", "😂", "😮", "😢", "🙏")
@@ -698,7 +915,7 @@ REACTION_EMOJIS = ("❤️", "👍", "😂", "😮", "😢", "🙏")
 
 @frappe.whitelist()
 def send_whatsapp_reaction(phone, message_id, emoji):
-	phone = normalize_phone(phone)
+	phone = _resolve_phone_key(phone)
 	_ensure_whatsapp_access(phone)
 	if emoji not in REACTION_EMOJIS:
 		frappe.throw(_("Emoji must be one of {0}.").format(", ".join(REACTION_EMOJIS)))
@@ -741,10 +958,10 @@ def mark_whatsapp_read(phone):
 	latest = frappe.db.sql(
 		f"""
 		SELECT m.name FROM `tabWhatsApp Message` m
-		WHERE m.type = 'Incoming' AND {_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")} = %s
+		WHERE m.type = 'Incoming' AND RIGHT({_clean_phone_sql("COALESCE(NULLIF(m.`from`, ''), m.`to`)")}, 10) = %s
 		ORDER BY m.creation DESC LIMIT 1
 		""",
-		(phone,),
+		(_phone10(phone),),
 	)
 	if latest:
 		doc = frappe.get_doc("WhatsApp Message", latest[0][0])
@@ -821,7 +1038,7 @@ def create_whatsapp_broadcast(name, message, members):
 	member_rows = []
 	seen_phones = set()
 	for member in members:
-		phone = normalize_phone(member.get("phone"))
+		phone = _resolve_phone_key(member.get("phone"))
 		if not phone or phone in seen_phones:
 			continue
 		seen_phones.add(phone)
@@ -1265,18 +1482,25 @@ def search_messages(q="", mode="whatsapp", limit=30):
 	)
 	assignments = _wa_assignment_map()
 	is_manager = _is_system_manager()
+	canonical_map = _canonical_phone_map([row.phone_norm for row in rows])
 
 	def _assigned(phone_value):
+		if not phone_value:
+			return None
 		if phone_value in assignments:
 			return assignments[phone_value]
-		return assignments.get(f"legacy:{phone_value[-10:]}") if phone_value else None
+		last10 = phone_value[-10:]
+		if f"last10:{last10}" in assignments:
+			return assignments[f"last10:{last10}"]
+		return assignments.get(f"legacy:{last10}")
 	contacts = _contact_map([row.phone_norm for row in rows])
 	results = []
 	for row in rows:
-		phone = row.phone_norm
+		last10 = _phone10(row.phone_norm)
+		phone = canonical_map.get(last10, row.phone_norm)
 		if not is_manager and _assigned(phone) != frappe.session.user:
 			continue
-		contact = contacts.get(phone[-10:]) if phone else None
+		contact = contacts.get(last10) if phone else None
 		name = row.profile_name or (contact["label"] if contact else None) or phone
 		results.append(
 			{
@@ -1343,11 +1567,11 @@ def search_conversation_messages(mode="team", key="", q="", limit=500):
 		f"""
 		SELECT m.name, m.message, m.creation, m.message_id
 		FROM `tabWhatsApp Message` m
-		WHERE {_PHONE_KEY} = %s AND m.message LIKE %s
+		WHERE {_PHONE10_KEY} = %s AND m.message LIKE %s
 		ORDER BY m.creation ASC
 		LIMIT %s
 		""",
-		(phone, like, limit),
+		(_phone10(phone), like, limit),
 		as_dict=True,
 	)
 	matches = [
@@ -1620,7 +1844,7 @@ def set_chat_state(
 	if mode == "team":
 		_ensure_room_access(room)
 	else:
-		phone = normalize_phone(phone)
+		phone = _resolve_phone_key(phone)
 		previous_assigned = _assigned_for_phone(phone)
 		# State changes (pin/star/mute/link) require chat access: manager, or
 		# the current assignee. Assignment itself is allowed for any logged-in
@@ -1692,8 +1916,9 @@ def set_chat_state(
 		if mode != "team" and "assigned_to" in updates:
 			new_assignee = updates.get("assigned_to")
 			if previous_assigned and previous_assigned != new_assignee:
-				prev_key = state_key("WhatsApp", previous_assigned, phone=phone)
-				prev_name = _find_state_name(prev_key)
+				prev_name = _find_phone_state_name(previous_assigned, phone) or _find_state_name(
+					state_key("WhatsApp", previous_assigned, phone=phone)
+				)
 				if prev_name:
 					prev_state = frappe.get_doc("WA Hub Chat State", prev_name)
 					prev_state.assigned_to = None
@@ -1808,12 +2033,19 @@ def search_contacts(mode="whatsapp", q=""):
 			order_by="creation desc",
 			limit=100,
 		)
-		seen_phones = {row["phone"] for row in results}
+		seen_phones = {_phone10(row["phone"]) for row in results}
+		wa_canonical = _canonical_phone_map(
+			[row.get("from") or row.get("to") for row in wa_rows]
+		)
 		for row in wa_rows:
-			phone = normalize_phone(row.get("from") or row.get("to"))
-			if not phone or phone in seen_phones:
+			raw_phone = normalize_phone(row.get("from") or row.get("to"))
+			if not raw_phone:
 				continue
-			seen_phones.add(phone)
+			last10 = _phone10(raw_phone)
+			if last10 in seen_phones:
+				continue
+			seen_phones.add(last10)
+			phone = wa_canonical.get(last10, raw_phone)
 			label = (row.get("profile_name") or "").strip() or phone
 			results.append(
 				{
@@ -1825,6 +2057,12 @@ def search_contacts(mode="whatsapp", q=""):
 					"contact_doctype": "WhatsApp Chat",
 				}
 			)
+
+	canonical_map = _canonical_phone_map([item["phone"] for item in results])
+	for item in results:
+		canonical = canonical_map.get(_phone10(item["phone"]))
+		if canonical:
+			item["phone"] = canonical
 
 	results.sort(key=lambda item: item["label"].lower())
 	return results[:30]
@@ -1859,7 +2097,10 @@ def set_typing(mode="whatsapp", key=None):
 # ---------------------------------------------------------------------------
 
 def _publish_whatsapp_event(doc):
-	phone = normalize_phone(doc.get("from") if doc.get("type") == "Incoming" else doc.get("to"))
+	raw_phone = normalize_phone(
+		doc.get("from") if doc.get("type") == "Incoming" else doc.get("to")
+	)
+	phone = _canonical_phone_map([raw_phone]).get(_phone10(raw_phone), raw_phone)
 	payload = {
 		"name": doc.name,
 		"phone": phone,
@@ -1871,6 +2112,7 @@ def _publish_whatsapp_event(doc):
 		"creation": _ts(doc.get("creation")),
 		"message_id": doc.get("message_id") or "",
 		"profile_name": doc.get("profile_name") or "",
+		"template": doc.get("template") or "",
 	}
 	try:
 		frappe.publish_realtime("wa_hub_whatsapp_message", payload)
